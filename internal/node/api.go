@@ -347,7 +347,7 @@ func (n *Node) Trace(ctx context.Context, target string) (*TraceResult, error) {
 	for i, x := range hops {
 		t := TraceHop{N: i + 1, Router: x.Router.Short(), Network: x.Range, Score: x.Score}
 		for _, d := range x.RTT {
-			if d == 0 {
+			if d < 0 {
 				t.RTT = append(t.RTT, -1)
 			} else {
 				t.RTT = append(t.RTT, ms(d))

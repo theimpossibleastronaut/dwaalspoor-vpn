@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -152,24 +154,39 @@ func wallClear(engine uintptr) error {
 // wallDown removes the kill switch.
 func wallDown() error { return wallChange(func(uintptr) error { return nil }) }
 
+// ownNames gives the path of our program as it was started, and the full one.
+// Windows compares the path of a program as text, while a folder can have two
+// names: C:\Users\RUNNER~1 is C:\Users\runneradmin. With only the short one, the
+// kill switch blocks ourselves too.
+func ownNames(exe string) []string {
+	if long, err := filepath.EvalSymlinks(exe); err == nil && !strings.EqualFold(long, exe) {
+		return []string{exe, long}
+	}
+	return []string{exe}
+}
+
 // wallUp blocks everything that does not go through the interface with this id.
 func wallUp(luid uint64) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	path, err := windows.UTF16PtrFromString(exe)
-	if err != nil {
-		return err
+	var apps []*fwBlob
+	for _, name := range ownNames(exe) {
+		path, err := windows.UTF16PtrFromString(name)
+		if err != nil {
+			return err
+		}
+		var app *fwBlob
+		if err := fw("FwpmGetAppIdFromFileName0", uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&app))); err != nil {
+			return err
+		}
+		if app == nil {
+			return errors.New("Windows does not know our own program")
+		}
+		defer fw("FwpmFreeMemory0", uintptr(unsafe.Pointer(&app)))
+		apps = append(apps, app)
 	}
-	var app *fwBlob
-	if err := fw("FwpmGetAppIdFromFileName0", uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&app))); err != nil {
-		return err
-	}
-	if app == nil {
-		return errors.New("Windows does not know our own program")
-	}
-	defer fw("FwpmFreeMemory0", uintptr(unsafe.Pointer(&app)))
 	return wallChange(func(engine uintptr) error {
 		title, _ := windows.UTF16PtrFromString("dwaalspoor-vpn kill switch")
 		sub := &fwSublayer{key: wallLayer, name: title, weight: 0xffff}
@@ -185,7 +202,7 @@ func wallUp(luid uint64) error {
 				if l.in && !r.in || l.v4 && !r.v4 || !l.v4 && !r.v6 {
 					continue
 				}
-				if err := wallAdd(engine, wallKey(n), l.layer, r, app, &luid); err != nil {
+				if err := wallAdd(engine, wallKey(n), l.layer, r, apps, &luid); err != nil {
 					return fmt.Errorf("%s: %w", r.name, err)
 				}
 				n++
@@ -198,8 +215,8 @@ func wallUp(luid uint64) error {
 	})
 }
 
-func wallAdd(engine uintptr, key, layer windows.GUID, r wallRule, app *fwBlob, luid *uint64) error {
-	conds, keep := wallConditions(r, app, luid)
+func wallAdd(engine uintptr, key, layer windows.GUID, r wallRule, apps []*fwBlob, luid *uint64) error {
+	conds, keep := wallConditions(r, apps, luid)
 	name, err := windows.UTF16PtrFromString("dwaalspoor-vpn: " + r.name)
 	if err != nil {
 		return err
@@ -220,12 +237,14 @@ func wallAdd(engine uintptr, key, layer windows.GUID, r wallRule, app *fwBlob, l
 
 // wallConditions translates one rule. keep holds what the conditions point to:
 // the garbage collector does not see through a uintptr.
-func wallConditions(r wallRule, app *fwBlob, luid *uint64) (c []fwCondition, keep []any) {
+func wallConditions(r wallRule, apps []*fwBlob, luid *uint64) (c []fwCondition, keep []any) {
 	add := func(field windows.GUID, match, kind uint32, v uintptr) {
 		c = append(c, fwCondition{field: field, match: match, value: fwValue{kind: kind, v: v}})
 	}
 	if r.self {
-		add(onApp, fwEqual, fwBlobKind, uintptr(unsafe.Pointer(app)))
+		for _, app := range apps { // the same field more than once means "one of these"
+			add(onApp, fwEqual, fwBlobKind, uintptr(unsafe.Pointer(app)))
+		}
 	}
 	if r.loop {
 		add(onFlags, fwFlagsSet, fwUint32, fwIsLoopback)
@@ -243,7 +262,7 @@ func wallConditions(r wallRule, app *fwBlob, luid *uint64) (c []fwCondition, kee
 	if r.remote != 0 {
 		add(onRPort, fwEqual, fwUint16, uintptr(r.remote))
 	}
-	for _, p := range r.nets { // the same field more than once means "one of these"
+	for _, p := range r.nets { // one of these, too
 		if p.Addr().Is4() {
 			n := &fwNet4{binary.BigEndian.Uint32(p.Addr().AsSlice()), ^uint32(0) << (32 - p.Bits())}
 			keep = append(keep, n)

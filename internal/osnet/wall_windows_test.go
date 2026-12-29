@@ -5,9 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // The numbers come from fwpmtypes.h, printed by a C compiler for Windows x64.
@@ -37,11 +40,14 @@ func TestWallLayout(t *testing.T) {
 }
 
 func TestWallConditions(t *testing.T) {
-	luid, blob := uint64(77), &fwBlob{}
+	luid, apps := uint64(77), []*fwBlob{{}, {}}
 	for _, r := range wallRules() {
-		c, keep := wallConditions(r, blob, &luid)
+		c, keep := wallConditions(r, apps, &luid)
 		want := len(r.nets)
-		for _, b := range []bool{r.self, r.loop, r.tun, r.proto != 0, r.local != 0, r.remote != 0} {
+		if r.self {
+			want += len(apps)
+		}
+		for _, b := range []bool{r.loop, r.tun, r.proto != 0, r.local != 0, r.remote != 0} {
 			if b {
 				want++
 			}
@@ -57,6 +63,30 @@ func TestWallConditions(t *testing.T) {
 				t.Errorf("%x %x", n.addr, n.mask)
 			}
 		}
+	}
+}
+
+// Started as C:\Users\RUNNER~1\..., the kill switch must know the full name too.
+func TestOwnNames(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "a folder with a long name", "x.exe")
+	os.Mkdir(filepath.Dir(exe), 0o700)
+	if err := os.WriteFile(exe, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := windows.UTF16PtrFromString(exe)
+	b := make([]uint16, 1024)
+	if _, err := windows.GetShortPathName(p, &b[0], uint32(len(b))); err != nil {
+		t.Fatal(err)
+	}
+	short := windows.UTF16ToString(b)
+	if strings.Contains(short, "a folder with a long name") {
+		t.Skip("this disk has no short names")
+	}
+	if l := ownNames(short); len(l) != 2 || l[0] != short || !strings.HasSuffix(l[1], `\a folder with a long name\x.exe`) || strings.Contains(l[1], "~") {
+		t.Error(l)
+	}
+	if l := ownNames(ownNames(short)[1]); len(l) != 1 {
+		t.Error("the same name twice", l)
 	}
 }
 
