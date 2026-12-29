@@ -326,14 +326,21 @@ func (s *Server) routes() http.Handler {
 		}
 		return def
 	}
+	numInt := func(r *http.Request, k string, def, lo, hi int) int {
+		v, err := strconv.Atoi(r.URL.Query().Get(k))
+		if err != nil {
+			return def
+		}
+		return min(max(v, lo), hi)
+	}
 	api("GET /api/status", func(r *http.Request) (any, error) { return n.Status(), nil })
 	api("GET /api/peers", func(r *http.Request) (any, error) { return n.Peers(), nil })
 	api("GET /api/metrics", func(r *http.Request) (any, error) {
 		span := min(max(num(r, "seconds", 900), 60), 400*86400)
-		return n.St.Metrics(time.Now().Unix()-span, int(min(max(num(r, "points", 240), 10), 1000)))
+		return n.St.Metrics(time.Now().Unix()-span, numInt(r, "points", 240, 10, 1000))
 	})
 	api("GET /api/logs", func(r *http.Request) (any, error) {
-		return n.St.Logs(int(num(r, "level", 1)), int(min(max(num(r, "limit", 100), 1), 1000)), num(r, "before", 0))
+		return n.St.Logs(numInt(r, "level", 1, 0, 3), numInt(r, "limit", 100, 1, 1000), num(r, "before", 0))
 	})
 	api("GET /api/services", func(r *http.Request) (any, error) { return n.Services(), nil })
 	api("POST /api/services", func(r *http.Request) (any, error) {
@@ -473,7 +480,7 @@ func (s *Server) routes() http.Handler {
 	api("POST /api/restart", func(r *http.Request) (any, error) { return nil, s.leave(owner(r), true) })
 	api("GET /api/integrity", func(r *http.Request) (any, error) { return n.Integrity(), nil })
 	api("GET /api/audit", func(r *http.Request) (any, error) {
-		l, err := s.auditPage(r.URL.Query().Get("who"), int(num(r, "limit", 50)), num(r, "before", 0))
+		l, err := s.auditPage(r.URL.Query().Get("who"), numInt(r, "limit", 50, 1, 1000), num(r, "before", 0))
 		for i := range l {
 			l[i].Error = i18n.Error(s.lang(r), l[i].Error)
 		}

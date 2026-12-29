@@ -65,6 +65,20 @@ func call(t *testing.T, s *Server, method, path, body string, hdr map[string]str
 
 type hd = map[string]string
 
+func TestNumericQueryBounds(t *testing.T) {
+	s, admin, _ := start(t)
+	auth := hd{"Authorization": "Bearer " + admin}
+	for _, path := range []string{
+		"/api/metrics?points=9223372036854775807",
+		"/api/logs?level=9223372036854775807&limit=-9223372036854775808",
+		"/api/audit?limit=9223372036854775807",
+	} {
+		if c, b, _ := call(t, s, "GET", path, "", auth); c != 200 {
+			t.Errorf("%s: got %d (%s)", path, c, b)
+		}
+	}
+}
+
 func TestDoor(t *testing.T) {
 	s, admin, agent := start(t)
 	auth := hd{"Authorization": "Bearer " + admin}
