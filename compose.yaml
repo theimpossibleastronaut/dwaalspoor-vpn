@@ -1,0 +1,17 @@
+# One node that helps the network. Start it with: docker compose up -d
+# How to choose a network, and what to open: docs/containers.md
+services:
+  node:
+    image: ghcr.io/theimpossibleastronaut/dwaalspoor-vpn:latest
+    build: . # when there is no image to download, or with --build
+    restart: unless-stopped
+    ports:
+      - "4567:4567/udp"
+    volumes:
+      - data:/home/nonroot # the keys of the node: whoever has them is this node
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  data:
