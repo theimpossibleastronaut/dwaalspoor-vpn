@@ -1,7 +1,7 @@
 # Arch Linux and CachyOS. Run "makepkg -si" in this directory: it builds the
 # source tree it is part of.
 pkgname=dwaalspoor-vpn
-pkgver=0.4.2
+pkgver=0.5.0
 pkgrel=1
 pkgdesc='Anonymous, self-discovering VPN with .dwaalspoor names'
 url='https://github.com/theimpossibleastronaut/dwaalspoor-vpn'

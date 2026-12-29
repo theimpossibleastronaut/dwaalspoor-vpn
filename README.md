@@ -7,7 +7,7 @@ An anonymous VPN that builds itself. Nodes find each other, build tunnels throug
 One binary is client, relay, server, seed, GUI and toolbox at once. Written in Go, without cgo.
 
 > [!WARNING]
-> **Work in progress.** This is version 0.4. Anything can still change, including the protocol.
+> **Work in progress.** This is version 0.5. Anything can still change, including the protocol.
 >
 > **The public testnet is not active.** The default reseed server, `dwaalspoor.theimpossibleastronaut.com`, does not introduce you to a network right now. To try the program, run [a network on your own computer](#quick-start) or [start one yourself](docs/bootstrap.md).
 >
