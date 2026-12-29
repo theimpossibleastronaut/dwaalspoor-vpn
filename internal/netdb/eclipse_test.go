@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"dwaalspoor-vpn/internal/ident"
@@ -26,6 +27,7 @@ type lab struct {
 	evil  map[ident.Hash]bool
 	held  map[ident.Hash][]byte // by router: there is one key in a lab
 	lie   []byte                // what the attacker says about it
+	hush  map[ident.Hash]bool   // routers that never answer
 	asked atomic.Int32          // a search that found something can still ask for a moment
 }
 
@@ -78,7 +80,11 @@ func (l *lab) node(self ident.Hash, age time.Duration) *DB {
 	return d
 }
 
-func (l *lab) ask(_ context.Context, to *wire.RouterInfo, req []byte) ([]byte, error) {
+func (l *lab) ask(ctx context.Context, to *wire.RouterInfo, req []byte) ([]byte, error) {
+	if l.hush[to.Hash()] {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	l.lock.Lock()
 	defer l.lock.Unlock()
 	l.asked.Add(1)
@@ -189,5 +195,52 @@ func TestEclipse(t *testing.T) {
 				t.Error("too few, or the attacker wins")
 			}
 		})
+	}
+}
+
+// A new node asks others for the way, and those that stay silent must not leave it
+// with only the routers next to the key. Without an attacker silence is no problem.
+func TestSilentGuides(t *testing.T) {
+	const rounds = 40
+	st := testDB(t).db
+	key := wire.NameKey(labName)
+	for _, evil := range []int{0, 12} {
+		right, wrong := 0, 0
+		for range rounds {
+			synctest.Test(t, func(t *testing.T) { // with its own clock, so silence takes no time
+				real, r := name(t, labName)
+				_, e := name(t, labName)
+				l := newLab(st, 300, evil, 0, key)
+				l.lie, l.hush = e, map[ident.Hash]bool{}
+				l.node(ident.Hash{1}, 30*day).Store(t.Context(), l.ask, KindName, key, r)
+				for i := range 100 {
+					s := l.add(rand.Uint64(), 20000+i, time.Hour)
+					l.all, l.hush[s.e.Info.Hash()] = append(l.all, s), true
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second) // see lookupName
+				defer cancel()
+				n, err := Consensus(labName, l.node(ident.Hash{2}, time.Hour).Lookup(ctx, l.ask, KindName, key, nil), time.Now())
+				if err == nil && n.Dest() == real.Dest() {
+					right++
+				} else if err == nil {
+					wrong++
+				}
+			})
+		}
+		t.Logf("%d evil: right %d, wrong %d of %d", evil, right, wrong, rounds)
+		if wrong > 1 || evil == 0 && right < rounds/2 {
+			t.Error("silence decides about a name")
+		}
+	}
+}
+
+// One answer has one vote for a router, however many times it names it.
+func TestFoundOnce(t *testing.T) {
+	w := (&wire.Writer{}).Bytes([]byte{7}).U8(3)
+	for _, h := range []ident.Hash{{1}, {2}, {1}} {
+		w.Hash(h)
+	}
+	if v, l, err := found(w.B, nil); err != nil || len(v) != 1 || !slices.Equal(l, []ident.Hash{{1}, {2}}) {
+		t.Fatal(v, l, err)
 	}
 }

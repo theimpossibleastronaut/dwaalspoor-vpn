@@ -566,9 +566,11 @@ func (ep *Endpoint) handleInit(m []byte) {
 		return
 	}
 	// The work is for the header only, and whoever passes the message on can put
-	// something else behind it. So one header buys the expensive part once, but it is
-	// only used up by the message that opens: only the sender can make that one.
-	th, once := sha256.Sum256(m), sha256.Sum256(hdr)
+	// something else behind it. So one solution buys the expensive part once, but it is
+	// only used up by the message that opens: only the sender can make that one. He can
+	// also solve the puzzle again for the same message. That is another handshake, paid
+	// for with its own work, and does not get in the way of the real one.
+	th, once := sha256.Sum256(m), sha256.Sum256(m[1:9+hl])
 	ep.mu.Lock()
 	a := ep.seen[once]
 	if a != nil && a.used { // a retry: our answer got lost, send the same one again

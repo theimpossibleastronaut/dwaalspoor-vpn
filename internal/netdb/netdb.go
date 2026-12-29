@@ -784,9 +784,14 @@ type Answer struct {
 }
 
 // Lookup walks towards the key. It returns all answers it got, so the caller
-// can compare them. enough stops early (for records that prove themselves).
+// can compare them. enough stops early (for records that prove themselves). Without
+// it, there are only answers when enough different routers had their say.
 func (d *DB) Lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, enough func(v []byte) bool) []Answer {
-	return d.lookup(ctx, ask, kind, key, time.Now(), enough)
+	l, whole := d.lookup(ctx, ask, kind, key, time.Now(), enough)
+	if enough == nil && !whole {
+		return nil
+	}
+	return l
 }
 
 // LookupBoth also asks the routers that had this key yesterday. That is for taken,
@@ -794,11 +799,15 @@ func (d *DB) Lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 // a router today that was close to the key yesterday.
 func (d *DB) LookupBoth(ctx context.Context, ask Asker, kind uint8, key ident.Hash) (out []Answer) {
 	var before []Answer
+	var a, b bool
 	var wg sync.WaitGroup
 	now := time.Now()
-	wg.Go(func() { out = d.lookup(ctx, ask, kind, key, now, nil) })
-	wg.Go(func() { before = d.lookup(ctx, ask, kind, key, now.Add(-24*time.Hour), nil) })
+	wg.Go(func() { out, a = d.lookup(ctx, ask, kind, key, now, nil) })
+	wg.Go(func() { before, b = d.lookup(ctx, ask, kind, key, now.Add(-24*time.Hour), nil) })
 	wg.Wait()
+	if !a || !b {
+		return nil
+	}
 	for _, a := range before {
 		if !slices.ContainsFunc(out, func(b Answer) bool { return a.From == b.From }) {
 			out = append(out, a)
@@ -809,8 +818,10 @@ func (d *DB) LookupBoth(ctx context.Context, ask Asker, kind uint8, key ident.Ha
 
 // path is one way to a key: the routers on it, and those that had their turn.
 type path struct {
-	l    []*wire.RouterInfo
-	done map[ident.Hash]bool
+	l     []*wire.RouterInfo
+	done  map[ident.Hash]bool
+	busy  int // questions without an answer yet
+	asked int
 }
 
 func (p *path) add(l ...*wire.RouterInfo) {
@@ -823,10 +834,13 @@ func (p *path) add(l ...*wire.RouterInfo) {
 
 // lookup is Lookup with the key space of another day.
 //
-// It follows two paths by turns, so that nobody can block both with new routers
-// close to the key. One goes to the closest routers, also those that others name.
-// The other goes to the closest ones that we know for days, see trusted.
-func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, now time.Time, enough func(v []byte) bool) []Answer {
+// It follows two paths at the same time, so that nobody can block both with new
+// routers close to the key. One goes to the closest routers, also those that others
+// name. The other goes to the closest ones that we know for days, see trusted.
+//
+// whole is false when the second path did not get far enough. Routers that stay
+// silent can cause that, and then most answers can be from one owner.
+func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, now time.Time, enough func(v []byte) bool) (out []Answer, whole bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	target := wire.RoutingKey(key, now)
@@ -838,6 +852,7 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 		err   error
 		news  bool // only routers that we did not know yet
 		guide bool // from trusted
+		ok    bool
 	}
 	ch := make(chan res, 32)
 	send := func(r res) {
@@ -846,11 +861,10 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 		case <-ctx.Done():
 		}
 	}
-	var out []Answer
 	if v := d.local(kind, key, time.Now()); v != nil { // we may be responsible ourselves
 		out = append(out, Answer{From: d.self, Score: 60, Value: v, Old: true})
 		if enough != nil && enough(v) {
-			return out
+			return out, true
 		}
 	}
 	const near, sure = 0, 1
@@ -865,9 +879,11 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 		ways[sure].add(e.Info)
 	}
 	asked := map[ident.Hash]bool{d.self: true}
-	busy, turn := 0, near
+	busy := 0
 	question := func(to *wire.RouterInfo, way int) {
 		busy++
+		ways[way].busy++
+		ways[way].asked++
 		go func() {
 			r := res{a: Answer{From: to.Hash(), Range: d.Range(to), Score: d.Rep(to.Hash()).Score(), Old: has(old, to.Hash())}, way: way}
 			var hs, unknown []ident.Hash
@@ -927,45 +943,56 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 		return nil
 	}
 	start := func() {
-		for busy < 4 && len(asked) <= 3*(Replicas+2) {
-			turn = 1 - turn
-			way := turn
-			to := next(way)
-			if to == nil {
-				way = 1 - turn
-				to = next(way)
+		for way := range ways { // each has its own places: silence on one does not hold up the other
+			for p := &ways[way]; p.busy < 3 && p.asked < 2*Replicas; {
+				to := next(way)
+				if to == nil {
+					break
+				}
+				question(to, way)
 			}
-			if to == nil {
-				return
-			}
-			question(to, way)
 		}
 	}
-	if len(old) < Replicas && sameDay(now, time.Now()) { // others only know the way of today
-		busy++
-		go func() {
-			r := res{way: sure, guide: true}
-			for _, e := range d.trusted(ctx, ask, all, kind, key, first) {
-				r.more = append(r.more, e.Info)
-			}
-			send(r)
-		}()
+	// second is how many answers we still want on the way sure.
+	second := 0
+	if len(all) > Replicas+3 { // in a smaller network we ask everybody anyway
+		second = min(len(old), Replicas)
+		if len(old) < Replicas && sameDay(now, time.Now()) { // others only know the way of today
+			second = Replicas // until we know better
+			busy++
+			go func() {
+				r := res{way: sure, guide: true}
+				var l []*Entry
+				l, r.ok = d.trusted(ctx, ask, all, kind, key, first)
+				for _, e := range l {
+					r.more = append(r.more, e.Info)
+				}
+				send(r)
+			}()
+		}
 	}
 	start()
 	good := false
 	for busy > 0 {
 		select {
 		case <-ctx.Done():
-			return out
+			return out, second <= 0
 		case r := <-ch:
-			if !r.news {
+			if r.guide {
 				busy--
+				if second -= Replicas; r.ok { // two of them are enough to raise doubt, see Consensus
+					second += min(len(r.more), 2)
+				} else {
+					second += Replicas
+				}
 			}
 			if r.news || r.guide {
 				ways[r.way].add(r.more...)
 				start()
 				continue
 			}
+			busy--
+			ways[r.way].busy--
 			// "I do not have it" is easy to say, so nobody gets better from that. For
 			// what proves itself it is no answer either: somebody else may have it.
 			// For a name it is, because there the routers vote.
@@ -984,18 +1011,21 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 				continue
 			}
 			good = true
-			ways[near].add(r.more...)
+			if ways[near].add(r.more...); r.way == sure || r.a.Old {
+				second--
+			}
 			out = append(out, r.a)
 			if len(r.a.Value) > 0 && enough != nil && enough(r.a.Value) {
-				return out
+				return out, true
 			}
 			start()
 		}
 	}
-	return out
+	return out, second <= 0
 }
 
-// found reads the answer to a lookup: the record, and routers that are closer.
+// found reads the answer to a lookup: the record, and routers that are closer, each
+// of them once.
 func found(b []byte, err error) (v []byte, closer []ident.Hash, _ error) {
 	if err != nil {
 		return nil, nil, err
@@ -1003,7 +1033,9 @@ func found(b []byte, err error) (v []byte, closer []ident.Hash, _ error) {
 	r := &wire.Reader{B: b}
 	v = r.Bytes(16 << 10)
 	for range min(int(r.U8()), 16) {
-		closer = append(closer, r.Hash())
+		if h := r.Hash(); !slices.Contains(closer, h) {
+			closer = append(closer, h)
+		}
 	}
 	if err := r.Done(); err != nil {
 		return nil, nil, err
@@ -1011,26 +1043,40 @@ func found(b []byte, err error) (v []byte, closer []ident.Hash, _ error) {
 	return v, closer, nil
 }
 
+// patience is how long trusted waits for each of its two steps. Together that must
+// leave time to ask the routers it finds, before a search for a name ends.
+const patience = 3 * time.Second
+
 // trusted finds the closest veterans for a node that is new itself, so that it knows
-// nobody for days. Five random routers say who theirs are, see holders. The ones that
-// most of them name come first: a single liar does not decide. And not the ones that
-// we have already. A router that is new as well can only name those.
-func (d *DB) trusted(ctx context.Context, ask Asker, all []spot, kind uint8, key ident.Hash, have []*Entry) (out []*Entry) {
-	if len(all) <= Replicas+3 {
-		return nil // then we ask everybody anyway
-	}
+// nobody for days. Five random routers, in different networks when there are that
+// many, say who theirs are, see holders. The ones that most of them name come first:
+// a single liar does not decide. And not the ones that we have already. A router that
+// is new as well can only name those. It fails when most of the five stay silent.
+func (d *DB) trusted(ctx context.Context, ask Asker, all []spot, kind uint8, key ident.Hash, have []*Entry) (out []*Entry, ok bool) {
 	req := (&wire.Writer{}).U8(opLookup).U8(kind).Hash(key).B
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	votes, by, order := map[ident.Hash]int{}, map[ident.Hash]*wire.RouterInfo{}, []ident.Hash{}
-	for _, i := range rand.Perm(len(all))[:5] {
+	votes, by, order, heard := map[ident.Hash]int{}, map[ident.Hash]*wire.RouterInfo{}, []ident.Hash{}, 0
+	soon, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	// By lot, and not the closest to a random place: routers that somebody put next to
+	// each other would be picked together.
+	lot := slices.Clone(all)
+	for i := range lot {
+		lot[i].near = ident.Hash(cryptox.Random(32))
+	}
+	for _, e := range closestTo(lot, ident.Hash{}, 5, false) {
 		wg.Go(func() {
-			_, l, _ := found(ask(ctx, all[i].e.Info, req))
+			_, l, err := found(ask(soon, e.Info, req))
+			if err != nil {
+				return
+			}
 			mu.Lock()
 			defer mu.Unlock()
+			heard++
 			for _, h := range l[:min(len(l), Replicas+3)] {
 				if votes[h]++; votes[h] == 1 && h != d.self && !has(have, h) {
-					by[h], order = all[i].e.Info, append(order, h)
+					by[h], order = e.Info, append(order, h)
 				}
 			}
 		})
@@ -1038,9 +1084,11 @@ func (d *DB) trusted(ctx context.Context, ask Asker, all []spot, kind uint8, key
 	wg.Wait()
 	slices.SortStableFunc(order, func(a, b ident.Hash) int { return votes[b] - votes[a] })
 	order = order[:min(len(order), Replicas+2)]
+	later, cancel2 := context.WithTimeout(ctx, patience)
+	defer cancel2()
 	for _, h := range order {
 		if d.Get(h) == nil {
-			wg.Go(func() { d.fetch(ctx, ask, by[h], h) })
+			wg.Go(func() { d.fetch(later, ask, by[h], h) })
 		}
 	}
 	wg.Wait()
@@ -1049,7 +1097,7 @@ func (d *DB) trusted(ctx context.Context, ask Asker, all []spot, kind uint8, key
 			out = append(out, e)
 		}
 	}
-	return
+	return out, heard > 2
 }
 
 // fetch gets a RouterInfo we do not have yet.
@@ -1079,10 +1127,9 @@ func (d *DB) Store(ctx context.Context, ask Asker, kind uint8, key ident.Hash, r
 	now := time.Now()
 	all := d.spots(false)
 	to := holders(all, key, Replicas, now)
-	if len(closestAt(all, key, Replicas, now, true)) < Replicas {
-		for _, e := range d.trusted(ctx, ask, all, kind, key, to) {
-			to = append(to, e)
-		}
+	if len(all) > Replicas+3 && len(closestAt(all, key, Replicas, now, true)) < Replicas {
+		l, _ := d.trusted(ctx, ask, all, kind, key, to)
+		to = append(to, l...)
 	}
 	if soon := now.Add(handOver); !sameDay(now, soon) { // whoever gets this key next must have it in time
 		for _, e := range holders(all, key, Replicas, soon) {

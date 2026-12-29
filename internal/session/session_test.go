@@ -93,17 +93,19 @@ func TestOnePuzzle(t *testing.T) {
 	ep.init()
 	hdr := cryptox.Random(4 + 8 + cryptox.KEMPublicSize + cryptox.KEMCipherSize)
 	binary.BigEndian.PutUint32(hdr, uint32(time.Now().Unix()/bucketSize))
-	for bits := range 3 { // also with more work for the same header
+	paid := map[uint64]bool{}
+	for bits := range 3 { // more work for the same header is another puzzle
 		nonce, err := cryptox.Hashcash(t.Context(), puzzle(ep.Keys.Hash, hdr), PowBits+bits)
 		if err != nil {
 			t.Fatal(err)
 		}
+		paid[nonce] = true
 		for range 200 {
 			m := append(binary.BigEndian.AppendUint64([]byte{msgInit}, nonce), hdr...)
 			ep.handleInit(append(m, cryptox.Random(100)...))
 		}
 	}
-	if len(ep.seen) != 1 || !ep.accept.Allow(190) {
+	if len(ep.seen) != len(paid) || !ep.accept.Allow(190) {
 		t.Fatal("one puzzle paid for more than one handshake:", len(ep.seen))
 	}
 }
@@ -134,11 +136,21 @@ func TestSpoiledHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// He can also solve the puzzle again for the same message. Then we would make keys
+	// that the sender does not have, and that must not be the end of it.
+	other, err := cryptox.Hashcash(t.Context(), puzzle(ep.Keys.Hash, append([]byte{}, hdr...)), PowBits+4)
+	if err != nil {
+		t.Fatal(err)
+	}
 	send := func(box []byte) {
 		ep.handleInit((&wire.Writer{}).U8(msgInit).U64(nonce).Raw(hdr).Raw(box).B)
 	}
 	for range 500 {
 		send(cryptox.Random(len(box)))
+	}
+	if other != nonce {
+		ep.handleInit((&wire.Writer{}).U8(msgInit).U64(other).Raw(hdr).Raw(box).B)
+		came--
 	}
 	if send(box); came != 1 {
 		t.Fatal("the real handshake is refused")
