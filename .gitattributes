@@ -1,0 +1,5 @@
+# The same bytes on every computer. Without this, Git for Windows changes line
+# endings, and then the embedded GUI and the checksums differ.
+* text=auto eol=lf
+*.png binary
+*.dll binary
