@@ -35,6 +35,8 @@ GitHub Actions does the rest (`.github/workflows/release.yml`):
 3. build them again on Windows and compare;
 4. only if everything is identical: sign a record of where the files come from, and publish them with `SHA256SUMS`.
 
+Did you already make the release on GitHub, together with the tag? Then its text stays, and the workflow adds the files. Files with the same name are replaced.
+
 Want a dry run first? Start the *release* workflow by hand. It then does everything except publishing.
 
 **Pitfalls**
