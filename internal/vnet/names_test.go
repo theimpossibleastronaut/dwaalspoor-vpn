@@ -95,6 +95,23 @@ func TestPointsTo(t *testing.T) {
 		r, _ := b.Finish()
 		return r
 	}
+	// Browsers also take addresses from this one.
+	https := func(v4, v6 []byte) []byte {
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{Response: true})
+		b.StartAnswers()
+		h := dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName("example.com."), Class: dnsmessage.ClassINET}
+		x := dnsmessage.SVCBResource{Priority: 1, Target: h.Name}
+		x.SetParam(dnsmessage.SVCParamIPv4Hint, v4)
+		x.SetParam(dnsmessage.SVCParamIPv6Hint, v6)
+		b.HTTPSResource(h, dnsmessage.HTTPSResource{SVCBResource: x})
+		b.SVCBResource(h, x)
+		r, err := b.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	good6, bad6 := netip.MustParseAddr("2606:4700::1").AsSlice(), netip.MustParseAddr("fd5a::1").AsSlice()
 	inside := func(a netip.Addr) bool { return !outside(a) }
 	for _, c := range []struct {
 		r    []byte
@@ -103,6 +120,8 @@ func TestPointsTo(t *testing.T) {
 		{answer(), false}, {answer("1.1.1.1", "2606:4700::1"), false}, {answer("192.168.1.1"), false}, // the resolver at home may say that
 		{answer("1.1.1.1", "198.19.1.1"), true}, {answer("fd5a::1"), true}, {answer("::ffff:198.19.1.1"), true},
 		{answer("1.1.1.1")[:40], true}, {nil, true},
+		{https([]byte{1, 1, 1, 1}, good6), false}, {https([]byte{1, 1, 1, 1, 198, 19, 1, 1}, good6), true},
+		{https([]byte{1, 1, 1, 1}, append(good6, bad6...)), true}, {https([]byte{1, 1, 1}, good6), true},
 	} {
 		if pointsTo(c.r, inside) != c.want {
 			t.Errorf("%x", c.r)

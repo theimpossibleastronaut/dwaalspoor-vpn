@@ -6,7 +6,7 @@ Always start with `dwaalspoor-vpn status` and `dwaalspoor-vpn logs --level warn`
 |---|---|---|
 | `No other nodes, and no seed is set` | Your node knows nobody | `config set network.seeds 'host:4567#hash'` |
 | `Too few nodes: 3 available, at least 4 needed` | In such a small network anyone can guess who you are, so the node builds nothing | Start more nodes, on other computers. It continues by itself. To run anyway, use [`network.min_nodes`](installation.md#a-small-network). If a node fails, the rest notices after about half a minute |
-| `Enough nodes, but in only 1 different networks` | The other nodes are at the same provider or on one server, and then count as one | Wait for others, or accept a [small network](installation.md#a-small-network) |
+| `Enough nodes, but in only 1 different networks` | The other nodes are at the same provider or on one server, and then count as one. Only nodes that yours had contact with count | Wait for others, or accept a [small network](installation.md#a-small-network) |
 | `The reseed server … did not help` | It is the default one, and the public testnet is not active. Or it is unreachable, or belongs to another network | Use the reseed server of your own network. `dwaalspoor-vpn reseed check <host>` says what is wrong |
 | Only IPv4, and not a single seed answers | The seeds have only IPv6 | Use a network with IPv6, or ask the operator for a seed with IPv4 |
 | Ordinary `ping` gets no answer | Nothing comes in from outside that you do not open yourself | `dwaalspoor-vpn ping` |

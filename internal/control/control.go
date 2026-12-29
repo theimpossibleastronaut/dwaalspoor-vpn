@@ -536,6 +536,7 @@ func (s *Server) routes() http.Handler {
 		// computer can read it. So it only works for the user it was made for.
 		if ok && x.uid != nil && !sameUser(r.RemoteAddr, s.host, *x.uid) {
 			n.Log.Warn("gui", "another user of this computer tried to log in with the code of the owner")
+			n.St.Audited(1, byGUI, "login", struct{}{}, func() error { return errors.New("the code of the owner, used by another user of this computer") })
 			http.Error(w, "this code is for another user", http.StatusForbidden)
 			return
 		}
@@ -549,6 +550,9 @@ func (s *Server) routes() http.Handler {
 			http.SetCookie(w, &http.Cookie{Name: s.cookie(), Value: v, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600})
 		}
 		s.mu.Unlock()
+		if half != "" {
+			n.St.Audited(1, byGUI, "login", struct{}{}, func() error { return nil })
+		}
 		// No redirect: the cookie is SameSite=Strict and we may come from another
 		// program. A small page of our own continues, without the code in the URL.
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

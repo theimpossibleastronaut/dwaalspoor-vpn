@@ -103,6 +103,9 @@ func TestDoor(t *testing.T) {
 	if _, _, h = call(t, s, "GET", path, "", nil); h.Get("Set-Cookie") != "" {
 		t.Error("login code works twice")
 	}
+	if l, err := s.n.St.Audit(byGUI, 10, 0); err != nil || len(l) != 1 || l[0].Action != "login" || l[0].Result != "ok" {
+		t.Error("the login is not in the audit log, or a guess is as well:", l, err)
+	}
 	if len(half) != 64 {
 		t.Fatal("no second half:", page)
 	}

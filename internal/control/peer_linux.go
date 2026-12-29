@@ -30,7 +30,7 @@ func sameUser(from, to string, uid int) bool {
 				return true // no list here, then this check does not exist
 			}
 			if who, ok := socketUser(t, a, b); ok {
-				if who != uid && who != 0 {
+				if who == nobody || who != uid && who != 0 {
 					return false
 				}
 				found = true
@@ -47,10 +47,17 @@ func sameUser(from, to string, uid int) bool {
 	return bytes.Contains(bytes.ToLower(v), []byte("microsoft"))
 }
 
+// nobody owns a connection that its program closed. The kernel lists those with
+// user 0, but without the number of a file.
+const nobody = -1
+
 func socketUser(table []byte, from, to netip.AddrPort) (uid int, ok bool) {
 	for s := bufio.NewScanner(bytes.NewReader(table)); s.Scan(); {
 		f := strings.Fields(s.Text())
-		if len(f) > 7 && procAddr(f[1]) == plain(from) && procAddr(f[2]) == plain(to) {
+		if len(f) > 9 && procAddr(f[1]) == plain(from) && procAddr(f[2]) == plain(to) {
+			if f[9] == "0" {
+				return nobody, true
+			}
 			uid, err := strconv.Atoi(f[7])
 			return uid, err == nil
 		}

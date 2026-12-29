@@ -91,7 +91,7 @@ func TestClosestSpreads(t *testing.T) {
 	now := time.Now()
 	var l []spot
 	add := func(e *Entry) {
-		l = append(l, spot{e, wire.RoutingKey(e.Info.Hash(), now), e.Ranges()})
+		l = append(l, spot{e, wire.RoutingKey(e.Info.Hash(), now), e.Ranges(), false})
 	}
 	for i := range 1000 {
 		if i%2 == 0 { // some of them make up a first address in another network
@@ -126,7 +126,7 @@ func BenchmarkClosest(b *testing.B) {
 	var l []spot
 	for i := range maxRouters {
 		e := info(fmt.Sprintf("%d.%d.1.1:1", 1+i%200, i/200), "")
-		l = append(l, spot{e, wire.RoutingKey(e.Info.Hash(), time.Now()), e.Ranges()})
+		l = append(l, spot{e, wire.RoutingKey(e.Info.Hash(), time.Now()), e.Ranges(), i%2 == 0})
 	}
 	for b.Loop() {
 		closest(l, ident.Hash{1}, 8)
@@ -168,8 +168,13 @@ func TestOneNetwork(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if c := d.Census(yes); c.Networks != 1 || c.Nodes != 20 {
-		t.Errorf("routers without an address: %d nodes in %d networks", c.Nodes, c.Networks)
+	for i := range 30 { // and those that somebody makes up
+		if err := d.AddRouter(router(fmt.Sprintf("%d.1.1.1:1", 20+i)), netip.Addr{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := d.Census(yes); c.Networks != 0 || c.Met != 0 || c.Nodes != 50 {
+		t.Errorf("only heard of: %d nodes, met %d, in %d networks", c.Nodes, c.Met, c.Networks)
 	}
 	for _, x := range []struct {
 		addrs   []string
@@ -227,6 +232,14 @@ func answers(l ...[]byte) (out []Answer) {
 	return
 }
 
+// old is the same from routers that we know for days.
+func old(l []Answer) []Answer {
+	for i := range l {
+		l[i].Old = true
+	}
+	return l
+}
+
 func TestNameVotes(t *testing.T) {
 	now := time.Now()
 	real, r := name(t, "a-rather-long-name")
@@ -240,7 +253,11 @@ func TestNameVotes(t *testing.T) {
 		{"all agree", answers(r, r, r, r, r, nil, nil), real},
 		{"some routers do not have it", answers(r, r, r, nil, nil, nil, nil), real},
 		{"two liars among those that say nothing", answers(nil, nil, nil, e, e, nil, nil, nil), nil},
-		{"a majority", answers(r, r, r, r, e, e, nil), real},
+		{"a majority", old(answers(r, r, r, r, e, e, nil)), real},
+		{"a majority that we do not know well", answers(r, r, r, r, e, e, nil), nil},
+		{"half and a bit", old(answers(r, r, r, r, e, e, e)), nil},
+		{"many new routers against the old ones", append(answers(e, e, e, e, e, e, e, e, e), old(answers(r, r, r, nil, nil))...), real},
+		{"the owner is new", append(answers(r, r, r, r), old(answers(nil, nil, nil, nil, r))...), real},
 		{"no majority", answers(r, r, e, e), nil},
 		{"a real record of another name", answers(other, other, other, other, r, r), nil},
 		{"nothing", answers(nil, nil), nil},
@@ -255,6 +272,7 @@ func TestNameVotes(t *testing.T) {
 		taken bool
 	}{
 		{"nobody has it", answers(nil, nil, nil, nil), false},
+		{"two old routers against many new ones", append(answers(nil, nil, e, e, e, e), old(answers(r, r))...), true},
 		{"the same owner", answers(e, e, e), false},
 		{"another owner", answers(r, r, nil, nil, nil), true},
 		{"one liar", answers(r, nil, nil, nil, nil), false},
@@ -289,6 +307,18 @@ func TestNameHandOver(t *testing.T) {
 	if d.put(KindName, e, now); holds() {
 		t.Fatal("the name went to somebody else")
 	}
+	for i := range 5 {
+		if err := d.AddRouter(router(fmt.Sprintf("%d.1.1.1:1", 20+i)), netip.Addr{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.spotsAt = time.Time{}
+	for know = nil; len(know) < 3; know = append(know, nil) { // silence does not mean that a name is free
+		if d.put(KindName, e, now); holds() {
+			t.Fatal("the name went to somebody else after this many answers:", len(know))
+		}
+	}
+	know = [][]byte{r, r, r}
 	if d.put(KindName, r, now); !holds() {
 		t.Fatal("the real owner is refused")
 	}
@@ -317,5 +347,17 @@ func TestMine(t *testing.T) {
 	}
 	if n < 10 || n > 150 { // about 8 in 200, and around midnight twice that
 		t.Error("responsible for this many of 1000 keys:", n)
+	}
+}
+
+func BenchmarkHolders(b *testing.B) {
+	var l []spot
+	for i := range maxRouters {
+		e := info(fmt.Sprintf("%d.%d.1.1:1", 1+i%200, i/200), "")
+		e.Rep = reputation.New(time.Now().Add(-time.Duration(i) * time.Hour))
+		l = append(l, spot{e, wire.RoutingKey(e.Info.Hash(), time.Now()), e.Ranges(), i%2 == 0})
+	}
+	for b.Loop() {
+		holders(l, ident.Hash{1}, 8, time.Now())
 	}
 }

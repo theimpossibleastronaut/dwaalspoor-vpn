@@ -202,7 +202,7 @@ dwaalspoor-vpn restart
 | `storage.keep_days`, `storage.keep_rows` | `7`, `50000` | Logs and statistics. The limit reached first counts |
 | `storage.audit_days` | `365` | How long the [audit log](agents.md#the-audit-log) is kept. 0 is forever |
 | `mcp.scopes` | everything except `fetch` | What [AI agents](agents.md#scopes) may do |
-| `network.psk` | empty | Shared secret: turns it into a closed network |
+| `network.psk` | empty | Shared secret: turns it into a closed network. Take at least 20 random characters, because whoever one of you connects to can try to guess it |
 | `node.language` | `en` | `en`, `nl` or `de`. `auto` follows your system or browser. For one command: `--lang nl` or `DWAALSPOOR_LANG=nl` |
 | `network.lan_discovery` | `false` | Find nodes on your own network |
 

@@ -74,7 +74,7 @@ func (i *Integrity) judge() {
 		i.Verdict = "measuring"
 	case tests >= 10 && rate < 0.9:
 		i.Verdict, i.Reason = "warn", "tests"
-	case i.Nodes >= 3 && i.Largest*2 > i.Nodes:
+	case i.Met >= 3 && i.Largest*2 > i.Met:
 		i.Verdict, i.Reason = "warn", "spread"
 	case i.Conflicts > 0:
 		i.Verdict, i.Reason = "warn", "names"

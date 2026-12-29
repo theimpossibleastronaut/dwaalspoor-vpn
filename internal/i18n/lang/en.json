@@ -407,6 +407,7 @@
  "audit.a.name_remove": "Name forgotten",
  "audit.a.token_add": "Agent token made",
  "audit.a.token_remove": "Agent token revoked",
+ "audit.a.login": "Logged in to the GUI",
  "audit.a.backup": "Backup made",
  "audit.a.restore": "Backup restored",
  "audit.a.restore_undo": "Restore undone",

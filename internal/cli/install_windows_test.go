@@ -22,7 +22,7 @@ func TestSecureDir(t *testing.T) {
 	if out, err := exec.Command("icacls", d, "/grant", "*S-1-1-0:(OI)(CI)F").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
-	if ok, err := onlyAdmins(d); ok || err != nil {
+	if ok, err := onlyAdmins(d, canChange); ok || err != nil {
 		t.Fatal("everyone can write, and nobody notices", err)
 	}
 	if err := secureDir(d); err != nil {
@@ -40,12 +40,28 @@ func TestSecureDir(t *testing.T) {
 }
 
 func TestOnlyAdmins(t *testing.T) {
-	if ok, err := onlyAdmins(filepath.Join(os.Getenv("SystemRoot"), "System32")); !ok || err != nil {
+	if ok, err := onlyAdmins(filepath.Join(os.Getenv("SystemRoot"), "System32"), canChange); !ok || err != nil {
 		t.Error("System32", ok, err)
 	}
 	exe := filepath.Join(t.TempDir(), "x.exe")
 	os.WriteFile(exe, nil, 0o700)
-	if ok, err := onlyAdmins(exe); ok || err != nil {
+	if ok, err := onlyAdmins(exe, canChange); ok || err != nil {
 		t.Error("a program in a directory of a user", ok, err)
+	}
+}
+
+func TestSafeToRun(t *testing.T) {
+	sys := filepath.Join(os.Getenv("SystemRoot"), "System32")
+	if err := safeToRun(filepath.Join(sys, "cmd.exe")); err != nil {
+		t.Error(err)
+	}
+	// The program and its directory are fine, but a user can replace what is above.
+	link := filepath.Join(t.TempDir(), "link")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, sys).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	defer os.Remove(link) // only the link
+	if safeToRun(filepath.Join(link, "drivers", "etc", "hosts")) == nil {
+		t.Error("a user can put another directory in the place of this one")
 	}
 }

@@ -8,7 +8,7 @@ import (
 
 func TestJudge(t *testing.T) {
 	good := func() Integrity {
-		return Integrity{TestsOK: 99, TestsLost: 1, Census: netdb.Census{Nodes: 20, Networks: 15, Largest: 3}}
+		return Integrity{TestsOK: 99, TestsLost: 1, Census: netdb.Census{Nodes: 60, Met: 20, Networks: 15, Largest: 3}}
 	}
 	for _, c := range []struct {
 		what            string

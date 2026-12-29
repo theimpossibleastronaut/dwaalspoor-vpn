@@ -51,7 +51,7 @@ dwaalspoor-vpn audit --agents     # only agents
 dwaalspoor-vpn audit undo 12      # put back what action 12 changed
 ```
 
-In the GUI it is under *Logs*. Every line says who, what, the old and the new value, and how it ended. Your own changes are in it too, and so is what an agent tried but was not allowed to do.
+In the GUI it is under *Logs*. Every line says who, what, the old and the new value, and how it ended. Your own changes and logins to the GUI are in it too, and so is what an agent tried but was not allowed to do.
 
 - **The line is there before the action starts.** If it cannot be written, the action does not happen.
 - **An agent cannot touch it.** It may read, but not erase, nor set how long the log is kept (`storage.audit_days`, one year by default).

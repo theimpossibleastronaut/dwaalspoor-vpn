@@ -95,20 +95,45 @@ func secureDir(d string) error {
 // runs it as the system, at every start. The driver library is loaded from the
 // same directory.
 func safeToRun(exe string) error {
-	for _, p := range []string{exe, filepath.Dir(exe)} {
-		ok, err := onlyAdmins(p)
+	what := uint32(canChange)
+	if dll := filepath.Join(filepath.Dir(exe), "wintun.dll"); filepath.Base(exe) != "wintun.dll" {
+		if _, err := os.Lstat(dll); err == nil {
+			if err := safeToRun(dll); err != nil {
+				return err
+			}
+		}
+	}
+	for p := exe; ; p = filepath.Dir(p) {
+		if p != exe && p != filepath.Dir(exe) {
+			what = canReplace // from here on new files do no harm: every user may make directories in C:\
+		}
+		i, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
-		if !ok {
+		ok, err := onlyAdmins(p, what)
+		if err != nil {
+			return err
+		}
+		if !ok || i.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 { // a link can lead somewhere else tomorrow
 			return errors.New(T("msg.unsafe", p, `C:\Program Files\dwaalspoor-vpn`))
 		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
 	}
-	return nil
 }
 
-// onlyAdmins tells whether only administrators can change a file or directory.
-func onlyAdmins(p string) (bool, error) {
+// Rights with which somebody can put something else in the place of a file or
+// directory, and those with which they can change what is in it.
+const (
+	deleteChild = 0x40
+	canReplace  = windows.GENERIC_ALL | windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE | deleteChild
+	canChange   = canReplace | windows.GENERIC_WRITE | windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA
+)
+
+// onlyAdmins tells whether only administrators have any of these rights.
+func onlyAdmins(p string, what uint32) (bool, error) {
 	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, security)
 	if err != nil {
 		return false, err
@@ -125,14 +150,12 @@ func onlyAdmins(p string) (bool, error) {
 	if err != nil || list == nil { // no list: everyone may do everything
 		return false, err
 	}
-	const change = windows.GENERIC_ALL | windows.GENERIC_WRITE | windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE |
-		windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | 0x40 // the last one: delete what is in a directory
 	for i := range uint32(list.AceCount) {
 		var a *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(list, i, &a); err != nil {
 			return false, err
 		}
-		if a.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || a.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 || a.Mask&change == 0 {
+		if a.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || a.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 || uint32(a.Mask)&what == 0 {
 			continue
 		}
 		if s := (*windows.SID)(unsafe.Pointer(&a.SidStart)).String(); !slices.Contains(trusted, s) {

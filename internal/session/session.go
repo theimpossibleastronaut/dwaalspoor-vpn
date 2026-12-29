@@ -110,8 +110,13 @@ type queued struct {
 	kind byte
 	data []byte
 }
+
+// answered is one header of a handshake that we saw.
 type answered struct {
 	at   time.Time
+	open sync.Once
+	ss1  []byte // what opens the part behind the header
+	used bool   // the real one came
 	resp []byte
 	to   *Session
 }
@@ -560,11 +565,13 @@ func (ep *Endpoint) handleInit(m []byte) {
 		ep.Refused.Add(1)
 		return
 	}
-	// The work is for the header only. So that is what counts as seen: otherwise one
-	// puzzle would buy any number of messages with something else behind it.
+	// The work is for the header only, and whoever passes the message on can put
+	// something else behind it. So one header buys the expensive part once, but it is
+	// only used up by the message that opens: only the sender can make that one.
 	th, once := sha256.Sum256(m), sha256.Sum256(hdr)
 	ep.mu.Lock()
-	if a := ep.seen[once]; a != nil { // a retry: our answer got lost, send the same one again
+	a := ep.seen[once]
+	if a != nil && a.used { // a retry: our answer got lost, send the same one again
 		to, resp, at := a.to, a.resp, a.at
 		ep.mu.Unlock()
 		if to != nil && now.Sub(at) < 3*time.Minute {
@@ -572,27 +579,37 @@ func (ep *Endpoint) handleInit(m []byte) {
 		}
 		return
 	}
-	if ok := bits >= ep.need || ep.cheap.Allow(1); !ok || len(ep.seen) > 100000 || !ep.accept.Allow(1) {
-		if ok { // those with little work are not a reason to ask for even more
-			ep.busy++
+	if a == nil {
+		if ok := bits >= ep.need || ep.cheap.Allow(1); !ok || len(ep.seen) > 100000 || !ep.accept.Allow(1) {
+			if ok { // those with little work are not a reason to ask for even more
+				ep.busy++
+			}
+			ep.mu.Unlock()
+			ep.Refused.Add(1)
+			return
 		}
-		ep.mu.Unlock()
-		ep.Refused.Add(1)
-		return
+		a = &answered{at: now}
+		ep.seen[once] = a
 	}
-	a := &answered{at: now}
-	ep.seen[once] = a
 	ep.mu.Unlock()
 
 	r := &wire.Reader{B: hdr[4:]}
 	remoteSID, eph, ct := r.U64(), r.Raw(cryptox.KEMPublicSize), r.Raw(cryptox.KEMCipherSize)
-	ss1, err := ep.Keys.KEM.Decapsulate(ct)
-	if err != nil {
+	a.open.Do(func() { a.ss1, _ = ep.Keys.KEM.Decapsulate(ct) })
+	ss1 := a.ss1
+	if ss1 == nil {
 		return
 	}
 	var zero [12]byte
 	id, err := cryptox.NewAEAD(cryptox.Derive(ss1, "session-init", ep.Keys.Hash[:], 32)).Open(nil, zero[:], box, hdr)
 	if err != nil {
+		return
+	}
+	ep.mu.Lock()
+	again := a.used // the same message came over two paths
+	a.used = true
+	ep.mu.Unlock()
+	if again {
 		return
 	}
 	r = &wire.Reader{B: id}

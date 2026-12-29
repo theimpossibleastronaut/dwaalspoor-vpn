@@ -22,6 +22,7 @@ import (
 	"dwaalspoor-vpn/internal/osnet"
 	"dwaalspoor-vpn/internal/reputation"
 	"dwaalspoor-vpn/internal/store"
+	"dwaalspoor-vpn/internal/tunnel"
 	"dwaalspoor-vpn/internal/wire"
 )
 
@@ -67,10 +68,32 @@ func (n *Node) loops() {
 			n.St.AddLogs(q)
 		}
 	})
+	var clock calendar
 	n.every(5*time.Minute, func() {
 		n.St.Prune(n.Cfg.Storage.Days, n.Cfg.Storage.Rows)
-		n.St.PruneAudit(n.Cfg.Storage.Audit)
+		if clock.steady(time.Now(), time.Since(n.started)) {
+			n.St.PruneAudit(n.Cfg.Storage.Audit)
+		}
 	})
+}
+
+// calendar tells whether the date can be trusted. Many computers take it from the
+// network without any proof. One wrong answer must not make every row of the audit
+// log look too old.
+type calendar struct {
+	last      time.Time
+	up, since time.Duration
+}
+
+// steady is true when the date did not jump for an hour. It is asked all the time.
+// up is how long we run, and does not follow the date.
+func (c *calendar) steady(now time.Time, up time.Duration) bool {
+	now = now.Round(0)
+	if jump := now.Sub(c.last) - (up - c.up); c.last.IsZero() || jump.Abs() > 5*time.Minute {
+		c.since = up
+	}
+	c.last, c.up = now, up
+	return up-c.since >= time.Hour
 }
 
 // ParseSeed reads "host:port#hash". The hash is mandatory: without it anyone
@@ -198,10 +221,17 @@ func (n *Node) discover() {
 		if n.Cfg.Participate.Enabled {
 			want = 4
 		}
+		// Only networks where we met a router count, see netdb.Census. So visit some
+		// more after the start, until there are enough of them for a tunnel.
+		var few *tunnel.TooFewError
+		narrow := errors.As(n.TM.Enough(), &few) && few.Networks
+		if narrow {
+			want = max(want, relays+few.Need-few.Have)
+		}
 		ctx, cancel := context.WithTimeout(n.ctx, 15*time.Second)
 		if relays < want {
 			free := func(e *netdb.Entry) bool {
-				return e.Info.Has(wire.CapReachable) && n.canDial(e.Info) && n.Link.Peer(e.Info.Hash()) == nil
+				return e.Info.Has(wire.CapReachable) && n.canDial(e.Info) && n.Link.Peer(e.Info.Hash()) == nil && !(narrow && e.Met())
 			}
 			try := n.DB.Random(3*(want-relays), free)
 			if first { // our tunnels start at these, so find out now whether they are there
@@ -254,9 +284,9 @@ func (n *Node) discover() {
 		}
 		cancel()
 		switch l := n.DB.Len(); {
-		case l < 12 && time.Since(n.started) < time.Minute:
+		case (l < 12 || narrow) && time.Since(n.started) < time.Minute:
 			wait = 700 * time.Millisecond
-		case l < 12:
+		case l < 12 || narrow:
 			wait = 5 * time.Second
 		case l < 100:
 			wait = 20 * time.Second

@@ -2,13 +2,16 @@ package session
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"math/rand/v2"
+	"net/netip"
 	"testing"
 	"time"
 
 	"dwaalspoor-vpn/internal/cryptox"
 	"dwaalspoor-vpn/internal/ident"
+	"dwaalspoor-vpn/internal/wire"
 )
 
 func TestWindow(t *testing.T) {
@@ -102,6 +105,46 @@ func TestOnePuzzle(t *testing.T) {
 	}
 	if len(ep.seen) != 1 || !ep.accept.Allow(190) {
 		t.Fatal("one puzzle paid for more than one handshake:", len(ep.seen))
+	}
+}
+
+// The entrance of our tunnel reads the header of a handshake. When it sends that
+// ahead with something else behind it, the real one must still work.
+func TestSpoiledHandshake(t *testing.T) {
+	ep, k := &Endpoint{Keys: ident.NewDest()}, ident.NewDest()
+	ep.init()
+	came := 0
+	ep.Accept = func(h ident.Hash) bool {
+		if h != k.Hash {
+			t.Error("somebody else")
+		}
+		came++
+		return false // what comes after this needs tunnels
+	}
+	ct, ss, err := cryptox.Encapsulate(ep.Keys.KEM.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hdr := (&wire.Writer{}).U32(uint32(time.Now().Unix() / bucketSize)).U64(1).Raw(cryptox.GenerateKEM().Public()).Raw(ct).B
+	id := (&wire.Writer{}).Raw(k.Sig.Public()).Raw(k.KEM.Public()).Bytes(wire.EncodeLeases([]wire.Lease{{Addr: netip.MustParseAddrPort("1.1.1.1:1"), Expires: time.Now().Add(time.Minute)}})).B
+	th := sha256.Sum256(append(append(append([]byte{}, hdr...), ep.Keys.Hash[:]...), id...))
+	var zero [12]byte
+	box := cryptox.NewAEAD(cryptox.Derive(ss, "session-init", ep.Keys.Hash[:], 32)).Seal(nil, zero[:], append(id, k.Sig.Sign("session-init", th[:])...), hdr)
+	nonce, err := cryptox.Hashcash(t.Context(), puzzle(ep.Keys.Hash, hdr), PowBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(box []byte) {
+		ep.handleInit((&wire.Writer{}).U8(msgInit).U64(nonce).Raw(hdr).Raw(box).B)
+	}
+	for range 500 {
+		send(cryptox.Random(len(box)))
+	}
+	if send(box); came != 1 {
+		t.Fatal("the real handshake is refused")
+	}
+	if send(box); came != 1 || !ep.accept.Allow(190) {
+		t.Fatal("one puzzle paid for more than one handshake")
 	}
 }
 

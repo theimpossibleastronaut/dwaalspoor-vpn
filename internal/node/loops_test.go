@@ -3,7 +3,29 @@ package node
 import (
 	"net/netip"
 	"testing"
+	"time"
 )
+
+// A wrong date for a while must not cost us the audit log.
+func TestSteady(t *testing.T) {
+	var c calendar
+	date, up := time.Now(), time.Duration(0)
+	run := func(d time.Duration) (ok bool) {
+		for range d / (5 * time.Minute) {
+			date, up = date.Add(5*time.Minute), up+5*time.Minute
+			ok = c.steady(date, up)
+		}
+		return
+	}
+	if run(time.Hour) || !run(5*time.Minute) {
+		t.Fatal("an hour without a jump")
+	}
+	for _, jump := range []time.Duration{10 * 365 * 24 * time.Hour, -10 * 365 * 24 * time.Hour} {
+		if date = date.Add(jump); run(time.Hour) || !run(5*time.Minute) {
+			t.Fatal("after a jump of", jump)
+		}
+	}
+}
 
 // One neighbour cannot make us believe that we are somewhere else.
 func TestSightings(t *testing.T) {

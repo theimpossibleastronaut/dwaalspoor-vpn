@@ -237,6 +237,9 @@ func (n *Node) start(cfg *config.Config, st *store.Store, log *logx.Logger, seed
 		RouterPacket: n.routerPacket, Guards: guards, Life: time.Duration(cfg.Tunnels.Lifetime) * time.Minute, Cover: cfg.Tunnels.Cover,
 		SaveGuards: func(g []tunnel.Guard) { b, _ := json.Marshal(g); go st.Put("guards", b) }})
 	n.tmUp.Store(true)
+	if s := cfg.Network.PSK; s != "" && len(s) < 20 {
+		log.Warn("network", "network.psk is short: a node that one of you connects to can try to guess it. Take at least 20 random characters")
+	}
 	n.TM.SetMinNodes(cfg.Network.MinNodes)
 	n.TM.SetParticipation(cfg.Participate.Enabled, cfg.Participate.Bandwidth, cfg.Participate.MaxTunnels)
 

@@ -203,23 +203,44 @@ func pointsTo(r []byte, bad func(netip.Addr) bool) bool {
 		} else if err != nil {
 			return true
 		}
-		var a netip.Addr
+		var l []netip.Addr
 		switch h.Type {
 		case dnsmessage.TypeA:
 			var x dnsmessage.AResource
 			x, err = p.AResource()
-			a = netip.AddrFrom4(x.A)
+			l = append(l, netip.AddrFrom4(x.A))
 		case dnsmessage.TypeAAAA:
 			var x dnsmessage.AAAAResource
 			x, err = p.AAAAResource()
-			a = netip.AddrFrom16(x.AAAA).Unmap()
+			l = append(l, netip.AddrFrom16(x.AAAA))
+		case dnsmessage.TypeHTTPS:
+			var x dnsmessage.HTTPSResource
+			x, err = p.HTTPSResource()
+			l = hints(&x.SVCBResource)
+		case dnsmessage.TypeSVCB:
+			var x dnsmessage.SVCBResource
+			x, err = p.SVCBResource()
+			l = hints(&x)
 		default:
 			err = p.SkipAnswer()
 		}
-		if err != nil || a.IsValid() && bad(a) {
+		if err != nil || slices.ContainsFunc(l, func(a netip.Addr) bool { return !a.IsValid() || bad(a.Unmap()) }) {
 			return true
 		}
 	}
+}
+
+// hints are the addresses in a record about a web site. Browsers use those too. One
+// of the wrong length gives an address that is not valid.
+func hints(r *dnsmessage.SVCBResource) (out []netip.Addr) {
+	for k, size := range map[dnsmessage.SVCParamKey]int{dnsmessage.SVCParamIPv4Hint: 4, dnsmessage.SVCParamIPv6Hint: 16} {
+		v, _ := r.GetParam(k)
+		for b := range slices.Chunk(v, size) {
+			a, _ := netip.AddrFromSlice(b)
+			out = append(out, a)
+		}
+	}
+	return
 }
 
 var errInside = errors.New("dns: a name on the internet with an address that is not on the internet")

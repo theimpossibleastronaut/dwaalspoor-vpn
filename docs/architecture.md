@@ -98,7 +98,8 @@ The post-quantum algorithms come from the Go standard library. There are no home
 
 - **Start**: a seed gives a handful of routers. A network range gets the same selection for an hour, so mapping the whole network takes long.
 - **After that**: nodes exchange routers with their neighbours.
-- **DHT** for entrances (lease sets) and names, with five copies. Questions travel sealed through a tunnel: whoever answers does not know who asked. What a destination publishes goes through its own tunnels, so nobody can link it to what the same node looks up. The key space rotates daily, so nobody can settle permanently next to a victim. The rotation can be predicted: a patient attacker can still make an identity for a place of tomorrow.
+- **DHT** for entrances (lease sets) and names, with five copies. Questions travel sealed through a tunnel: whoever answers does not know who asked. What a destination publishes goes through its own tunnels, so nobody can link it to what the same node looks up. The key space rotates daily, so nobody can settle permanently next to a victim. The rotation can be predicted, and an identity next to a victim costs seconds. So a record is also stored with, and looked up at, the closest routers that a node knows for at least three days. For a name those decide.
+- **What that leaves**: a patient attacker can put identities in the network days before he needs them, for one day each. And a node that is new itself knows nobody for days. It asks five random routers for theirs, and refuses a name when there is doubt.
 - **Reachability**: a third node calls you back from a fresh socket. Neighbours in two networks must agree about your address, because one of them could lie. If that fails, the node asks UPnP or NAT-PMP for a port. If that fails too, introducers show others the way with hole punching.
 
 A node that knows nobody asks a reseed server for seeds: one JSON file over HTTPS. This happens only when no seeds are set. The server can send a newcomer to a fake network, but it cannot read or change anything.
@@ -132,7 +133,7 @@ The block on the dashboard and `dwaalspoor-vpn integrity` show only what your no
 | What | How |
 |---|---|
 | Tunnel tests | The node sends packets to itself, out through one tunnel and back through another. Such a packet returns only if every relay did its work and nobody changed a byte |
-| Spread | How many networks the other nodes are in. If more than half are in one network, one owner has a lot of influence |
+| Spread | In how many networks your node had contact with others. If more than half of those are in one network, one owner has a lot of influence |
 | Trust | Scores of 60 and up, 25 to 60, and lower. A new node starts at 33 |
 | Foul play | Banned nodes, forged records, and names nodes disagree about |
 
@@ -168,10 +169,11 @@ Fully decentralised, readable and unbreakable at the same time does not exist. I
 | Using up bandwidth | Token bucket on everything you forward. When scarce, every tunnel gets an equal share |
 | Using a relay as a weapon | At most two new connections per second per tunnel, and a limit per network for all connections that others ask for |
 | Replaying a handshake | One solved puzzle counts once, and a working session stays until the new one proves itself |
-| Sybil: thousands of fake nodes | Argon2id per identity, six routers per network range, age, one vote and one DHT copy per range. All addresses of a node count, and so does the one it connects from. A node that says it is somewhere else gets a link only when it answers there. Nodes behind NAT that we only heard of count as one network together |
+| Sybil: thousands of fake nodes | Argon2id per identity, six routers per network range, age, one vote and one DHT copy per range. All addresses of a node count, and so does the one it connects from. A node that says it is somewhere else gets a link only when it answers there. Nodes behind NAT that we only heard of count as one network together. For the minimum of three networks, only nodes count that we had a link with |
 | Pushing known nodes out of the list | A new node only takes the place of one with a lower score |
 | Guessing who you are by elimination | At least 4 other nodes, otherwise not a single tunnel is built. Only the owner can choose fewer, and then the warning stays |
-| Eclipse: surrounding a victim | Daily rotating key space, fixed first relays |
+| Eclipse: surrounding a victim | Daily rotating key space, a second way to every record over routers that we know for days, fixed first relays |
+| Taking over a name | Two in five of all routers that were asked must know it, and three in five of those that know it must agree. New holders of a name ask the ones of yesterday first |
 | Marking or replaying cells | LIONESS and a Bloom filter |
 | Interception | Signature over the TLS session, hash as address |
 | A misled agent | Scopes per token, an audit log it cannot erase, a limit on actions, and keys and its own scopes out of reach |

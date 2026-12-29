@@ -91,6 +91,19 @@ def leak(d='client', ns='cli'):
     try: return json.JSONDecoder().raw_decode(o[o.index('{'):])[0]
     except ValueError: return {'verdict': o}
 
+def networks():
+    """The rest runs with private addresses, and then a tunnel may stay in one network. In a real one it may not, and only
+    networks count where the node met somebody."""
+    print('--- a network with public addresses')
+    ip = lambda i: f'5.{10 + i}.0.1'
+    with NetNS('dw-inet') as x: [x.addr('add', index=1, address=ip(i), prefixlen=32) for i in range(6)]
+    public = lambda i, d, mode, *kv: node('inet', d, mode, f'listen.bind={ip(i)}', f'control.listen=127.0.0.1:{17650 + i}', 'dev.allow_private_networks=false', 'network.id=public', 'tunnels.inbound_hops=3', 'tunnels.outbound_hops=3', *kv)
+    public(0, 'public0', 'seed')
+    m = wait('first node', lambda: re.search(r':\d+#\w{52}', open(f'{LAB}/public0.log').read()))
+    for i in range(1, 6): public(i, f'public{i}', 'run', f'network.seeds={ip(0)}{m[0]}', *(['participate.enabled=false'] if i == 5 else []))
+    s = wait('a tunnel through three networks', lambda: (s := status('inet', 'public5'))['ready'] and s)
+    check('it met them all by itself', s['available_networks'] >= 3, s['available_networks'])
+
 def own_nodes(seed):
     hosts = subprocess.Popen(['nsenter', '--net=/var/run/netns/dw-nat', sys.executable, '-m', 'http.server', '8088', '--bind', '192.168.77.1', '-d', f'{LAB}/nas'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     procs['nas'] = hosts
@@ -273,6 +286,7 @@ print(sent, stopped)
     sh('cli', f'{BIN} --dir {LAB}/client cleanup')
     check('cleanup restores the connection', 'hallo' in sh('cli', 'curl -sS -m 5 http://45.45.45.45/'))
     check('cleanup restores resolv.conf', open(f'{LAB}/cli-resolv.conf').read() == 'nameserver 10.99.1.1\n')
+    networks()
 
 try:
     main()
