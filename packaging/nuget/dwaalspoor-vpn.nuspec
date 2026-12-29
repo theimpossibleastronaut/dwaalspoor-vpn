@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>dwaalspoor-vpn</id>
+    <version>@VERSION@</version>
+    <title>Dwaalspoor VPN</title>
+    <authors>The Impossible Astronaut</authors>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <licenseUrl>https://github.com/theimpossibleastronaut/dwaalspoor-vpn/blob/main/LICENSE</licenseUrl>
+    <projectUrl>https://github.com/theimpossibleastronaut/dwaalspoor-vpn</projectUrl>
+    <repository type="git" url="https://github.com/theimpossibleastronaut/dwaalspoor-vpn" />
+    <summary>An anonymous VPN that builds itself</summary>
+    <description>The Windows installer of Dwaalspoor VPN, for Chocolatey and other tools that read NuGet packages. It installs a service that starts together with Windows, and that forwards encrypted traffic of others.</description>
+    <tags>dwaalspoor vpn privacy anonymous onion chocolatey</tags>
+  </metadata>
+</package>

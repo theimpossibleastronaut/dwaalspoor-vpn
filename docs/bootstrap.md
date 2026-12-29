@@ -12,7 +12,7 @@ Below is how to put both on one Linux server. `seeds.example.org` stands for you
 ## What you need
 
 - A server with Debian, Ubuntu or Arch, and a public IPv6 network. Almost every VPS has a /64.
-- The dwaalspoor-vpn package, installed as described in [Installation](installation.md). Do not enable the regular service.
+- The dwaalspoor-vpn package, installed as described in [Installation](installation.md). It starts an ordinary node, which you do not need here: `sudo systemctl disable --now dwaalspoor-vpn`.
 - Caddy, or another web server with HTTPS.
 - Two DNS records for `seeds.example.org`: `AAAA` to your server, and `A` if it also has IPv4.
 
@@ -56,7 +56,7 @@ sudo ./bootstrap.sh publish /srv/dwaalspoor
 This writes two files:
 
 - `/.well-known/dwaalspoor.json`, which the program reads;
-- `index.html`, with an explanation for people. Put `DOWNLOAD=https://…` in front of the command to add a download link.
+- `index.html`, with an explanation for people. The links go to the newest release on GitHub.
 
 The page says that the project is a work in progress and that the public testnet is not active. Change that text in `site/index.html` when it no longer applies.
 

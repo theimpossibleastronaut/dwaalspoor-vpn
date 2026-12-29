@@ -1,39 +1,25 @@
 # Installation
 
-Take the archive for your system from `dist/`, or [build it yourself](../README.md#building).
+Everything is on the [page of the newest release](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest). You can also [build it yourself](../README.md#building). To help the network with a server, a [container](containers.md) is easiest.
 
 > **The public testnet is not active.** Installing works, but the default reseed server does not introduce you to a network. Use the reseed server or seed of a network you know, or [start one yourself](bootstrap.md).
 
-## Debian and Ubuntu
-
-```sh
-sudo apt install ./dwaalspoor-vpn_0.4.0_amd64.deb
-sudo dwaalspoor-vpn setup
-sudo systemctl enable --now dwaalspoor-vpn
-sudo usermod -aG dwaalspoor $USER     # then log in again
-dwaalspoor-vpn status
-```
-
-Members of the `dwaalspoor` group can use the CLI and GUI without sudo. They can do everything you can: change the settings, and make a backup with all keys in it. So add only people you would give the whole node to.
-
-For clean DNS, `systemd-resolved` is recommended: `sudo apt install systemd-resolved`.
-
-## Arch Linux and CachyOS
-
-```sh
-cd packaging/arch && makepkg -si
-sudo dwaalspoor-vpn setup
-sudo systemctl enable --now dwaalspoor-vpn
-```
-
-Do you use NetworkManager without systemd-resolved? Then NetworkManager keeps rewriting `/etc/resolv.conf`. Enable systemd-resolved:
-
-```sh
-sudo systemctl enable --now systemd-resolved
-sudo ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
-```
+Every installer starts a service, now and together with the computer. That node also forwards encrypted traffic of others. The Windows installer asks about it first. Elsewhere you switch it off with `config set participate.enabled false`.
 
 ## Windows
+
+[Download the installer](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest/download/dwaalspoor-vpn-setup.exe) and open it. For a computer with an ARM processor there is [another one](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest/download/dwaalspoor-vpn-setup-arm64.exe). It asks what you want: a start together with Windows, the start menu, a shortcut on the desktop, and whether you forward traffic of others. After that the GUI opens, and there you choose your network and your name.
+
+- **"Windows protected your PC"?** The installer has no paid signature. *More info* and *Run anyway* continue. [Check the download](releases.md#checking-a-download) first if you want to be sure.
+- **Updating**: open the installer of the new version. Your address, name and settings stay.
+- **Removing**: Settings, Apps. It asks whether your address and settings should go too.
+- **Without questions**, as administrator: `dwaalspoor-vpn-setup.exe -install -auto -menu -desktop -relay -quiet`. Leave out what you do not want.
+- **Commands** are in `C:\Program Files\dwaalspoor-vpn\dwaalspoor-vpn.exe`.
+- **Chocolatey**: the package `dwaalspoor-vpn.*.nupkg` is on the page of the release. In the directory where you saved it: `choco install dwaalspoor-vpn --source .`
+
+Did you install an older version by hand in `C:\Program Files\dwaalspoor-vpn`? The installer takes over that node, when its data is in the usual place.
+
+### By hand
 
 1. Unpack the zip in `C:\Program Files\dwaalspoor-vpn`. Unpack it there, and do not move a directory from your downloads: that one keeps its old permissions. `install` refuses a place where others than administrators can change the program, because Windows runs it with all rights.
 2. Open a terminal as administrator:
@@ -45,7 +31,7 @@ sc start dwaalspoor-vpn
 .\dwaalspoor-vpn.exe gui
 ```
 
-Windows Firewall asks for permission the first time. Allow this only if you take part as a relay.
+Do you take part as a relay? Then allow the program in Windows Firewall: `dwaalspoor-vpn port` shows the command.
 
 ### With or without wintun
 
@@ -68,6 +54,52 @@ In `loopback`, every name gets its own address in `127.19.0.0/16`. The node list
 
 The kill switch on Windows puts rules in the Windows firewall. They stay if the program crashes, until it runs again or you run `dwaalspoor-vpn cleanup`. **This has not been tested on real Windows yet**, so [try it first](exit.md#the-kill-switch-per-system).
 
+## Debian, Ubuntu and Mint
+
+```sh
+sudo apt install ./dwaalspoor-vpn_*_amd64.deb
+```
+
+It runs now. Open *Dwaalspoor VPN* from the menu of your desktop, or choose your network and name in a terminal:
+
+```sh
+sudo dwaalspoor-vpn setup && sudo dwaalspoor-vpn restart
+sudo usermod -aG dwaalspoor $USER     # then log in again
+dwaalspoor-vpn status
+```
+
+Members of the `dwaalspoor` group can use the CLI and GUI without sudo. They can do everything you can: change the settings, and make a backup with all keys in it. So add only people you would give the whole node to. Others can open the GUI from the menu with the password of an administrator.
+
+For clean DNS, `systemd-resolved` is recommended: `sudo apt install systemd-resolved`.
+
+## Other Linux, FreeBSD and OpenBSD
+
+Unpack the `.tar.gz` for your system, and in that directory:
+
+```sh
+sudo ./install.sh            # or doas; the same command updates an older version
+sudo ./install.sh remove     # your keys and settings stay
+```
+
+Linux needs systemd for this. Without it, start `dwaalspoor-vpn run` with your own init system.
+
+OpenBSD: if `resolvd` is running, it can restore `/etc/resolv.conf`; disable it or set `vpn.manage_dns` to `false`.
+
+## Arch Linux and CachyOS
+
+```sh
+cd packaging/arch && makepkg -si
+sudo dwaalspoor-vpn setup
+sudo systemctl enable --now dwaalspoor-vpn
+```
+
+Do you use NetworkManager without systemd-resolved? Then NetworkManager keeps rewriting `/etc/resolv.conf`. Enable systemd-resolved:
+
+```sh
+sudo systemctl enable --now systemd-resolved
+sudo ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+```
+
 ## WSL
 
 WSL2 works like ordinary Linux. There are two ways:
@@ -76,18 +108,6 @@ WSL2 works like ordinary Linux. There are two ways:
 - **For both**: run the Windows version. To let WSL use it too, put the line `networkingMode=mirrored` and optionally `dnsTunneling=true` under `[wsl2]` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`.
 
 Do not run both in `full` mode at once, because traffic then goes through a tunnel inside a tunnel.
-
-## FreeBSD and OpenBSD
-
-```sh
-doas install -m 755 dwaalspoor-vpn /usr/local/bin/
-doas dwaalspoor-vpn setup
-doas dwaalspoor-vpn install
-# FreeBSD:  sysrc dwaalspoor_vpn_enable=YES && service dwaalspoor_vpn start
-# OpenBSD:  rcctl enable dwaalspoor_vpn && rcctl start dwaalspoor_vpn
-```
-
-OpenBSD needs the device `/dev/tun7`: `cd /dev && sh MAKEDEV tun7`. If `resolvd` is running, it can restore `/etc/resolv.conf`; disable it or set `vpn.manage_dns` to `false`.
 
 ## Port forwarding
 

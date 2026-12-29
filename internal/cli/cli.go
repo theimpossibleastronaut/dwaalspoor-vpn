@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"dwaalspoor-vpn/internal/backup"
 	"dwaalspoor-vpn/internal/config"
@@ -1021,16 +1022,19 @@ func cmdToken() *cobra.Command {
 func cmdGUI() *cobra.Command {
 	var only bool
 	c := &cobra.Command{Use: "gui", Short: T("cmd.gui"), Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error {
-		cl, err := connect(dir)
+		u, err := loginURL()
+		menu := !only && desktop() && !term.IsTerminal(int(os.Stdin.Fd())) // from the menu of a desktop: nobody sees what we print
+		if menu && errors.Is(err, os.ErrPermission) {
+			u, err = askRoot()
+		}
 		if err != nil {
+			if menu {
+				tell(err.Error())
+			}
 			return err
 		}
-		var r struct{ URL string }
-		if err := cl.do("POST", "/api/login-code", map[string]int{"uid": person()}, &r); err != nil {
-			return err
-		}
-		if only || !openBrowser(r.URL) {
-			fmt.Printf("%s\n%s\n", T("msg.open"), r.URL)
+		if only || !openBrowser(u) {
+			fmt.Printf("%s\n%s\n", T("msg.open"), u)
 		}
 		return nil
 	}}
@@ -1038,11 +1042,52 @@ func cmdGUI() *cobra.Command {
 	return c
 }
 
-// person is the user behind this command, also with sudo or doas. On Windows it is -1.
+func loginURL() (string, error) {
+	cl, err := connect(dir)
+	if err != nil {
+		return "", err
+	}
+	var r struct{ URL string }
+	return r.URL, cl.do("POST", "/api/login-code", map[string]int{"uid": person()}, &r)
+}
+
+// desktop tells whether there is a screen, on systems that also work without one.
+func desktop() bool { return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" }
+
+// askRoot gets the address of the GUI from a system service. The desktop asks for the
+// password of an administrator. The browser stays the one of the user.
+func askRoot() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	out, err := exec.Command("pkexec", exe, "gui", "--print", "--dir", dir).Output()
+	if err != nil {
+		return "", errors.New(T("msg.nogroup"))
+	}
+	l := strings.Fields(string(out))
+	if len(l) == 0 || !strings.HasPrefix(l[len(l)-1], "http://127.") {
+		return "", errors.New(T("msg.notrunning"))
+	}
+	return l[len(l)-1], nil
+}
+
+// tell shows a message with what the desktop has for that.
+func tell(s string) {
+	for _, c := range [][]string{{"zenity", "--error", "--no-markup", "--text", s}, {"kdialog", "--error", s}, {"notify-send", "Dwaalspoor VPN", s}} {
+		if exec.Command(c[0], c[1:]...).Run() == nil {
+			return
+		}
+	}
+}
+
+// person is the user behind this command, also with sudo, pkexec or doas. On Windows it is -1.
 func person() int {
 	if os.Geteuid() == 0 {
-		if id, err := strconv.Atoi(os.Getenv("SUDO_UID")); err == nil {
-			return id
+		for _, k := range []string{"SUDO_UID", "PKEXEC_UID"} {
+			if id, err := strconv.Atoi(os.Getenv(k)); err == nil {
+				return id
+			}
 		}
 		if u, err := user.Lookup(os.Getenv("DOAS_USER")); err == nil {
 			if id, err := strconv.Atoi(u.Uid); err == nil {
@@ -1063,7 +1108,7 @@ func openBrowser(u string) bool {
 	case "darwin":
 		try = [][]string{{"open", u}}
 	default:
-		if os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" {
+		if desktop() {
 			if os.Geteuid() != 0 { // browsers refuse to run as root, and rightly so
 				for _, b := range []string{"chromium", "google-chrome-stable", "google-chrome", "brave", "microsoft-edge"} {
 					try = append(try, []string{b, "--app=" + u})

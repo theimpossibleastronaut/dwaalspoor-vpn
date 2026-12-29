@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Dwaalspoor VPN
+Comment=An anonymous, self-discovering VPN
+Comment[nl]=Een anonieme VPN die zichzelf opbouwt
+Comment[de]=Ein anonymes VPN, das sich selbst aufbaut
+Exec=dwaalspoor-vpn gui
+Icon=dwaalspoor-vpn
+Categories=Network;
+Keywords=vpn;privacy;anonymous;
+Terminal=false

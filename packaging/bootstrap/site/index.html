@@ -16,7 +16,7 @@ svg { width: 40px; height: 40px; fill: none; stroke: var(--accent); stroke-width
 h1 { font-size: 24px; line-height: 32px; font-weight: 600; }
 h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
 section { display: grid; gap: 12px; }
-ol { padding-left: 24px; display: grid; gap: 12px; }
+ol, ul { padding-left: 24px; display: grid; gap: 12px; }
 li::marker { color: var(--ink2); }
 p, li { max-width: 60ch; }
 .soft { color: var(--ink2); font-size: 14px; line-height: 20px; }
@@ -36,12 +36,16 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; }
     <p class="note"><strong>Work in progress.</strong> The public testnet is not active at the moment, so you cannot join a public network yet. The steps below are for when it is, or for a network of your own.</p>
     <p>Dwaalspoor is an anonymous network, made of the people who take part. This server introduces newcomers to the first nodes. After that you no longer need it.</p>
     <ol>
-      <li>@DOWNLOAD@ for Linux, Windows or BSD.</li>
-      <li>Answer a few questions. For the reseed server, enter the name of this site if it is not there already.
-        <pre>dwaalspoor-vpn setup</pre></li>
-      <li>Start the node and see how it goes.
-        <pre>sudo dwaalspoor-vpn run
-dwaalspoor-vpn status</pre></li>
+      <li><strong>Install.</strong>
+        <ul>
+          <li>Windows: <a href="https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest/download/dwaalspoor-vpn-setup.exe">download the installer</a> and open it. Does Windows not know the program? Choose <em>More info</em>, <em>Run anyway</em>.</li>
+          <li>Debian, Ubuntu and Mint: <a href="https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest">download the .deb file</a> for your computer, and then:
+            <pre>sudo apt install ./dwaalspoor-vpn_*.deb</pre></li>
+          <li>Other Linux, FreeBSD and OpenBSD: <a href="https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest">download the .tar.gz file</a>, unpack it, and in that directory:
+            <pre>sudo ./install.sh</pre></li>
+        </ul></li>
+      <li><strong>Open Dwaalspoor</strong> from the start menu, or from the menu of your desktop. It runs in the background from now on.</li>
+      <li><strong>Choose this network.</strong> In Settings, fill in the name of this site at <em>Reseed server</em>, if it is not there already, and restart.</li>
     </ol>
     <p class="soft">This server sees your IP address once, like every website. It does not see what you do on the network. The network is young: use it to experiment, not when your safety depends on it.</p>
   </section>

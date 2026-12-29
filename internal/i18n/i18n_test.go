@@ -29,7 +29,7 @@ func TestComplete(t *testing.T) {
 // Every key in the code must exist, and every key must be used somewhere.
 func TestKeysMatchCode(t *testing.T) {
 	var src strings.Builder
-	for _, g := range []string{"../cli/*.go", "../control/ui/app.js"} {
+	for _, g := range []string{"../cli/*.go", "../control/ui/app.js", "../../cmd/*/*.go"} {
 		fs, _ := filepath.Glob(g)
 		for _, f := range fs {
 			b, _ := os.ReadFile(f)
