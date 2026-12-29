@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"dwaalspoor-vpn/internal/ident"
+	"dwaalspoor-vpn/internal/netdb"
 	"dwaalspoor-vpn/internal/wire"
 )
 
@@ -412,26 +413,23 @@ type TraceHop struct {
 
 // Trace builds a fresh outbound tunnel and measures every hop. The tunnel is
 // thrown away afterwards, so the measurement tells nothing about real traffic.
-func (p *Pool) Trace(ctx context.Context, probes int) ([]TraceHop, *Tunnel, error) {
+func (p *Pool) Trace(ctx context.Context, probes int) ([]TraceHop, error) {
 	in, _ := p.Tunnels()
 	if len(in) == 0 {
-		return nil, nil, errors.New("no inbound tunnel")
+		return nil, errors.New("no inbound tunnel")
 	}
 	path, err := p.m.choosePath(false, p.OutHops)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	t, err := p.m.Build(ctx, false, path, 2*time.Minute)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	defer p.m.tearDown(t)
 	var out []TraceHop
 	for i, h := range t.Hops {
-		r := TraceHop{Router: h.Info.Hash(), Score: p.m.o.DB.Rep(h.Info.Hash()).Score()}
-		if len(h.Info.Addrs) > 0 {
-			a, _ := h.Info.Addrs[0].Addr().Prefix(map[bool]int{true: 16, false: 32}[h.Info.Addrs[0].Addr().Is4()])
-			r.Range = a.String()
-		}
+		r := TraceHop{Router: h.Info.Hash(), Range: netdb.RangeOf(h.Info), Score: p.m.o.DB.Rep(h.Info.Hash()).Score()}
 		for range probes {
 			done := make(chan time.Duration, 1)
 			p.loop(in[len(in)-1], t, i+1, done)
@@ -441,10 +439,10 @@ func (p *Pool) Trace(ctx context.Context, probes int) ([]TraceHop, *Tunnel, erro
 			case <-time.After(3 * time.Second):
 				r.RTT = append(r.RTT, 0)
 			case <-ctx.Done():
-				return out, t, ctx.Err()
+				return out, ctx.Err()
 			}
 		}
 		out = append(out, r)
 	}
-	return out, t, nil
+	return out, nil
 }

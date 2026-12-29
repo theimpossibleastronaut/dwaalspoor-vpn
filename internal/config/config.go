@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -18,6 +19,8 @@ import (
 	"text/template"
 
 	"github.com/BurntSushi/toml"
+
+	"dwaalspoor-vpn/internal/logx"
 )
 
 type Config struct {
@@ -253,8 +256,16 @@ func (c *Config) Validate() error {
 		rng("storage.audit_days", c.Storage.Audit, 0, 36500),
 		rng("participate.max_tunnels", c.Participate.MaxTunnels, 0, 100000),
 	}
-	if c.Participate.Bandwidth < 0 {
-		errs = append(errs, errors.New("participate.bandwidth_mbit cannot be negative"))
+	if b := c.Participate.Bandwidth; !(b >= 0 && b <= 1e6) { // written like this, so that NaN is wrong too
+		errs = append(errs, errors.New("participate.bandwidth_mbit must be between 0 and 1000000"))
+	}
+	for _, k := range c.Keys() {
+		if s := c.Text(k); logx.OneLine(s) != s {
+			errs = append(errs, fmt.Errorf("%s contains characters that cannot be shown", k))
+		}
+	}
+	if !ifaceName.MatchString(c.VPN.Interface) {
+		errs = append(errs, errors.New("vpn.interface: use letters, digits, spaces and . _ -"))
 	}
 	if c.VPN.Mode != "split" && c.VPN.Mode != "full" {
 		errs = append(errs, errors.New(`vpn.mode must be "split" or "full"`))
@@ -332,6 +343,10 @@ func (c *Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+// ifaceName keeps shell characters, options and paths out: the name goes into
+// commands, and into one that we show to the owner to copy.
+var ifaceName = regexp.MustCompile(`^[\pL\pN][\pL\pN ._-]*$`)
+
 // DefaultReseed is the web server that knows the seeds of the public network.
 const DefaultReseed = "dwaalspoor.theimpossibleastronaut.com"
 
@@ -408,18 +423,14 @@ func Risky(key string) bool {
 	return sec == "network" || sec == "tunnels" || sec == "exit" || sec == "lan" || sec == "gateway" || sec == "vpn" || Locked(key) || key == "node.redact_logs" || key == "participate.enabled"
 }
 
-func ValidScope(s string) bool {
-	for _, v := range Scopes {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
+func ValidScope(s string) bool { return slices.Contains(Scopes, s) }
 
 func (s *Service) Validate() error {
 	if s.Proto == "" {
 		s.Proto = "tcp"
+	}
+	if t := s.Name + s.Target + strings.Join(s.Allow, ""); logx.OneLine(t) != t {
+		return fmt.Errorf("service %q contains characters that cannot be shown", s.Name)
 	}
 	if s.Proto != "tcp" && s.Proto != "udp" {
 		return fmt.Errorf("service %q: proto must be tcp or udp", s.Name)
@@ -584,11 +595,21 @@ func (c *Config) Save() error {
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
 		return err
 	}
-	tmp := c.path + ".tmp"
-	if err := os.WriteFile(tmp, b.Bytes(), 0o600); err != nil {
-		return err
+	return WriteFile(c.path, b.Bytes(), 0o600)
+}
+
+// WriteFile replaces a file in one step: nobody ever sees half of it, and a full
+// disk does not destroy the old one.
+func WriteFile(path string, b []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	err := os.WriteFile(tmp, b, mode)
+	if err == nil {
+		err = os.Rename(tmp, path)
 	}
-	return os.Rename(tmp, c.path)
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 var tpl = template.Must(template.New("cfg").Funcs(template.FuncMap{

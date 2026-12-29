@@ -46,6 +46,7 @@ type Options struct {
 	ResolveAddr func(ctx context.Context, a netip.Addr) (ident.Hash, error)
 	PickExit    func() (h ident.Hash, own, ok bool)                    // own: a node of the owner, reached under its name
 	Check       func() error                                           // is the network usable at all?
+	Self        func(netip.Addr) bool                                  // do others know this node by this address?
 	Dialer      func(network, address string, c syscall.RawConn) error // keeps exit traffic out of our own tunnel
 }
 
@@ -444,12 +445,14 @@ func (n *Net) fromServiceSession(s *session.Session, kind byte, b []byte) {
 		n.fromFriend(s, &i, b)
 		return
 	}
-	if ok = ok && kind == session.KindIP; ok && i.src.Is4() {
+	// First whether he may come in: an IPv4 alias is a place in a table that is full
+	// one day, so a stranger at a closed door does not get one.
+	if ok = ok && kind == session.KindIP && n.serviceAllowed(&i, s.Remote); ok && i.src.Is4() {
 		ok = n.receive4(s.Remote, &i, b, svc4)
 	} else {
 		ok = ok && i.src == s.Addr && i.dst == n.svcA
 	}
-	if !ok || !n.serviceAllowed(&i, s.Remote) {
+	if !ok {
 		n.Blocked.Add(1)
 		return // no answer at all: a closed port looks the same as no port
 	}

@@ -374,28 +374,23 @@ func (n *Node) reachability() {
 				}
 			}
 			for _, p := range peers {
-				if len(intro) < wire.MaxIntroducers && p.Info().Has(wire.CapRelay|wire.CapReachable) && p.Alive() {
-					dup := false
-					for _, h := range intro {
-						dup = dup || h == p.Hash
-					}
-					if !dup {
-						intro = append(intro, p.Hash)
-						changed = true
-					}
+				if len(intro) < wire.MaxIntroducers && p.Info().Has(wire.CapRelay|wire.CapReachable) && p.Alive() && !slices.Contains(intro, p.Hash) {
+					intro = append(intro, p.Hash)
+					changed = true
 				}
 			}
 			n.intro = intro
 		} else {
 			n.intro = nil
 		}
+		introducers := len(n.intro)
 		n.mu.Unlock()
 		if changed {
 			n.announce()
 			if reach {
 				n.Log.Info("nat", "this node is reachable from outside")
 			} else {
-				n.Log.Info("nat", "not reachable directly, using %d introducers", len(n.intro))
+				n.Log.Info("nat", "not reachable directly, using %d introducers", introducers)
 			}
 		}
 		switch {

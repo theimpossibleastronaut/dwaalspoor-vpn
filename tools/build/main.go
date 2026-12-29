@@ -258,7 +258,7 @@ func run(wt bool, verify string, want []string) error {
 }
 
 func compile(goos, arch, version string) ([]byte, error) {
-	out := filepath.Join(os.TempDir(), "dwaalspoor-"+goos+"-"+arch)
+	out := filepath.Join("dist", "tmp-"+goos+"-"+arch) // not in /tmp: there another user could swap it
 	defer os.Remove(out)
 	c := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-s -w -buildid= -X dwaalspoor-vpn/internal/node.Version="+version, "-o", out, "./cmd/dwaalspoor-vpn")
 	env, err := goEnv("GOOS="+goos, "GOARCH="+arch)

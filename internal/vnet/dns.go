@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"dwaalspoor-vpn/internal/cryptox"
 	"dwaalspoor-vpn/internal/ident"
 )
 
@@ -218,7 +219,7 @@ func (n *Net) lookupClearnet(ctx context.Context, host string) ([]netip.Addr, er
 	if err != nil {
 		return nil, err
 	}
-	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: uint16(time.Now().UnixNano()), RecursionDesired: true})
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: uint16(cryptox.RandomUint64()), RecursionDesired: true})
 	b.StartQuestions()
 	b.Question(dnsmessage.Question{Name: name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
 	q, err := b.Finish()

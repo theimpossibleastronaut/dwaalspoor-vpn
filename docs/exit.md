@@ -78,6 +78,6 @@ dwaalspoor-vpn config set exit.enabled true
 | `exit.max_flows_per_client` | `256` | Connections per user |
 | `exit.hops` | `1` | An exit is public anyway, so few hops gains speed |
 
-Private networks and the machine itself are always blocked. So an exit cannot serve as an entrance to your home network.
+Private networks, the machine itself and its own public address are always blocked. Behind NAT that last one is your router at home. So an exit cannot serve as an entrance to your home network.
 
 The exit works entirely in user space. No NAT rules are needed.

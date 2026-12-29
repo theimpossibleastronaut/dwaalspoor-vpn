@@ -114,10 +114,15 @@ func (n *Net) addService(c config.Service) error {
 	return nil
 }
 
-// learnNames looks up the names in a list, in the background.
+// learnNames looks up the names in a list, in the background. A hash is known at
+// once. Every list that known is used for must come by here first.
 func (n *Net) learnNames(list ...string) {
 	for _, a := range list {
-		if _, err := ident.ParseHash(a); err != nil {
+		if h, err := ident.ParseHash(a); err == nil {
+			n.mu.Lock()
+			n.allow[strings.ToLower(a)] = h
+			n.mu.Unlock()
+		} else {
 			go n.resolveAllowed(a)
 		}
 	}
@@ -169,13 +174,9 @@ func (n *Net) listed(list []string, from ident.Hash) bool {
 	return false
 }
 
-// known is the hash behind a name, or zero as long as it is looked up.
-func (n *Net) known(a string) ident.Hash {
-	if h, err := ident.ParseHash(a); err == nil {
-		return h
-	}
-	return n.allow[strings.ToLower(a)]
-}
+// known is the hash behind a name, or zero as long as it is looked up. It runs
+// for every packet, so it does no work of its own.
+func (n *Net) known(a string) ident.Hash { return n.allow[strings.ToLower(a)] }
 
 func (n *Net) serveTCP(s *service, l net.Listener) {
 	for {

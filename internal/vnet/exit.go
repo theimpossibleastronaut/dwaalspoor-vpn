@@ -115,7 +115,10 @@ func (e *exitNode) permitted(from netip.Addr, a netip.AddrPort) bool {
 			return false
 		}
 	}
-	if !cfg.Dev.AllowPrivate { // the machine itself, on its public address
+	if !cfg.Dev.AllowPrivate { // the machine itself, or the router in front of it, on its public address
+		if e.n.o.Self(ip) {
+			return false
+		}
 		if l, err := net.InterfaceAddrs(); err == nil {
 			for _, x := range l {
 				if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr().Unmap() == ip {

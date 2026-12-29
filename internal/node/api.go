@@ -336,7 +336,7 @@ func (n *Node) Trace(ctx context.Context, target string) (*TraceResult, error) {
 	}
 	var hops []tunnel.TraceHop
 	for try := 0; ; try++ {
-		if hops, _, err = p.Trace(ctx, 3); err == nil {
+		if hops, err = p.Trace(ctx, 3); err == nil {
 			break
 		}
 		if try == 3 || ctx.Err() != nil {

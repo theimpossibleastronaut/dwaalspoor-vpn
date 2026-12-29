@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -264,7 +265,7 @@ func (n *Node) start(cfg *config.Config, st *store.Store, log *logx.Logger, seed
 		n.exitP = pool("exit", n.exit, cfg.Exit.Hops, cfg.Exit.Hops, max(2, t.Count))
 	}
 	n.Net, err = vnet.New(n.ctx, vnet.Options{Cfg: cfg, Log: log, Client: n.cli, Svc: n.svc, Exit: n.exit, Resolve: n.Resolve,
-		ResolveAddr: n.resolveAddr, PickExit: n.PickExit, Dialer: osnet.Control, Check: n.Check})
+		ResolveAddr: n.resolveAddr, PickExit: n.PickExit, Dialer: osnet.Control, Check: n.Check, Self: n.isSelf})
 	if err != nil {
 		return err
 	}
@@ -514,6 +515,12 @@ func (n *Node) families() (c uint16) {
 	return c
 }
 
+// isSelf tells whether a is an address that we publish as our own. Behind NAT it
+// belongs to the router at home.
+func (n *Node) isSelf(a netip.Addr) bool {
+	return slices.ContainsFunc(n.info.Load().Addrs, func(x netip.AddrPort) bool { return x.Addr().Unmap() == a })
+}
+
 func (n *Node) setSelf(a netip.AddrPort) {
 	if n.TM != nil {
 		n.TM.SetSelfAddr(a)
@@ -638,10 +645,7 @@ func (n *Node) PeerDown(p *link.Peer) {
 		}
 	}
 	n.mu.Lock()
-	lost := false
-	for _, h := range n.intro {
-		lost = lost || h == p.Hash
-	}
+	lost := slices.Contains(n.intro, p.Hash)
 	n.mu.Unlock()
 	if lost {
 		n.Kick()

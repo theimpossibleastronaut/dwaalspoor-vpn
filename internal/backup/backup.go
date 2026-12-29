@@ -18,6 +18,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -187,7 +188,7 @@ func (a *Archive) check() error {
 			if _, err := f(v); err != nil {
 				return fmt.Errorf("%s: %w", k, err)
 			}
-		} else if strings.HasPrefix(k, keys) || !known(k) {
+		} else if strings.HasPrefix(k, keys) || !slices.Contains(values, k) {
 			return fmt.Errorf("this backup holds something unknown (%s): it was made by a newer version", k)
 		}
 	}
@@ -200,15 +201,6 @@ func (a *Archive) check() error {
 		}
 	}
 	return nil
-}
-
-func known(k string) bool {
-	for _, v := range values {
-		if k == v {
-			return true
-		}
-	}
-	return false
 }
 
 // Info is what an owner needs to recognise a backup. No secrets.
@@ -310,13 +302,8 @@ func Apply(st *store.Store, dir, version string) (bool, error) {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, err
 		}
-	} else {
-		if err := os.WriteFile(p+".tmp", c, 0o600); err != nil {
-			return false, err
-		}
-		if err := os.Rename(p+".tmp", p); err != nil {
-			return false, err
-		}
+	} else if err := config.WriteFile(p, c, 0o600); err != nil {
+		return false, err
 	}
 	return true, st.Swap([]string{settings}, nil, nil)
 }

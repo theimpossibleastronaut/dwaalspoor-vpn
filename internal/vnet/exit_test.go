@@ -3,6 +3,7 @@ package vnet
 import (
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,8 @@ func TestExitRules(t *testing.T) {
 	cfg, _ := config.Load(t.TempDir())
 	cfg.LAN.Allow, cfg.LAN.Share = []string{"laptop.dwaalspoor"}, []string{"192.168.1.0/24"}
 	cfg.Exit.Allow, cfg.Exit.BlockNets = []string{"Phone.dwaalspoor"}, []string{"1.2.3.0/24"}
-	n := &Net{o: Options{Cfg: cfg}, allow: map[string]ident.Hash{"laptop.dwaalspoor": laptop, "phone.dwaalspoor": phone}}
+	self := netip.MustParseAddr("93.184.215.15")
+	n := &Net{o: Options{Cfg: cfg, Self: func(a netip.Addr) bool { return a == self }}, allow: map[string]ident.Hash{"laptop.dwaalspoor": laptop, "phone.dwaalspoor": phone}}
 	e := &exitNode{n: n, share: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}, block: []netip.Prefix{netip.MustParsePrefix("1.2.3.0/24")}}
 	who := func(h ident.Hash, own bool) netip.Addr {
 		a := netip.AddrFrom4([4]byte{198, 18, byte(len(e.back)), 1})
@@ -38,6 +40,7 @@ func TestExitRules(t *testing.T) {
 		{"public exit, blocked net", who(stranger, false), "1.2.3.4:443", false},
 		{"public exit, our home", who(stranger, false), "192.168.1.20:80", false},
 		{"public exit, our home, as a friend", who(laptop, false), "192.168.1.20:80", false},
+		{"public exit, the router of our home", who(stranger, false), "93.184.215.15:80", false},
 		{"public exit, IPv4 in IPv6", who(stranger, false), "[::ffff:192.168.1.20]:80", false},
 		{"public exit, this computer", who(stranger, false), "127.0.0.1:7657", false},
 		{"public exit, cloud metadata", who(stranger, false), "169.254.169.254:80", false},
@@ -59,6 +62,11 @@ func TestExitRules(t *testing.T) {
 	}
 	if !e.friend(laptop) || !e.friend(phone) || e.friend(stranger) || e.friend(ident.Hash{}) {
 		t.Error("friend")
+	}
+	// A hash in a list, in any spelling that the settings accept.
+	cfg.Exit.Allow = []string{strings.ToUpper(stranger.String()) + ".dwaalspoor"}
+	if n.learnNames(cfg.Exit.Allow...); !e.friend(stranger) || e.friend(phone) {
+		t.Error("a hash in a list")
 	}
 	// Empty lists, and names that are not known yet, are nobody.
 	cfg.LAN.Allow, cfg.Exit.Allow = nil, []string{"unknown.dwaalspoor"}

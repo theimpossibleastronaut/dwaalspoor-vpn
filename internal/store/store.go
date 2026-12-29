@@ -101,8 +101,11 @@ func (s *Store) Get(k string) ([]byte, bool) {
 	err := s.db.QueryRow("SELECT v FROM meta WHERE k=?", k).Scan(&v)
 	return v, err == nil
 }
+
+const putMeta = "INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v"
+
 func (s *Store) Put(k string, v []byte) error {
-	_, err := s.db.Exec("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v)
+	_, err := s.db.Exec(putMeta, k, v)
 	return err
 }
 
@@ -120,7 +123,7 @@ func (s *Store) Swap(drop []string, put map[string][]byte, book []BookEntry) err
 		}
 	}
 	for k, v := range put {
-		if _, err := tx.Exec("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v); err != nil {
+		if _, err := tx.Exec(putMeta, k, v); err != nil {
 			return err
 		}
 	}

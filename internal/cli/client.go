@@ -15,6 +15,7 @@ import (
 	"dwaalspoor-vpn/internal/config"
 	"dwaalspoor-vpn/internal/control"
 	"dwaalspoor-vpn/internal/i18n"
+	"dwaalspoor-vpn/internal/logx"
 )
 
 type client struct{ base, token string }
@@ -83,6 +84,8 @@ func table(w io.Writer, rows [][]string) {
 	var width []int
 	for _, r := range rows {
 		for i, c := range r {
+			c = logx.OneLine(c)
+			r[i] = c
 			if i >= len(width) {
 				width = append(width, 0)
 			}

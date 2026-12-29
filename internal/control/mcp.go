@@ -247,10 +247,10 @@ func (s *Server) serviceAdd(who string, manage bool) tool {
 			if len(a.Allow) == 0 {
 				return nil, errors.New("allow is required: only the owner can open a service to everyone")
 			}
-			if slices.ContainsFunc(n.Services(), func(x config.Service) bool { return x.Name == a.Name || x.Port == a.Port }) {
+			c.Name = "agent-" + strings.TrimPrefix(a.Name, "agent-")
+			if slices.ContainsFunc(n.Services(), func(x config.Service) bool { return x.Name == c.Name || x.Port == c.Port }) {
 				return nil, errors.New("this name or port is in use; an agent cannot replace a service")
 			}
-			c.Name = "agent-" + strings.TrimPrefix(a.Name, "agent-")
 		}
 		if err := s.addService(who, c); err != nil {
 			return nil, err

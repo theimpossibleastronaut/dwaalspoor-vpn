@@ -17,6 +17,7 @@ import (
 	"golang.org/x/term"
 
 	"dwaalspoor-vpn/internal/backup"
+	"dwaalspoor-vpn/internal/config"
 	"dwaalspoor-vpn/internal/control"
 	"dwaalspoor-vpn/internal/i18n"
 	"dwaalspoor-vpn/internal/node"
@@ -114,13 +115,7 @@ func cmdBackup() *cobra.Command {
 			if err != nil {
 				return translated(err)
 			}
-			// First beside it, then in its place: a full disk does not destroy the old one.
-			tmp := file + ".tmp"
-			if err := os.WriteFile(tmp, b, 0o600); err != nil {
-				os.Remove(tmp)
-				return err
-			}
-			if err := os.Rename(tmp, file); err != nil {
+			if err := config.WriteFile(file, b, 0o600); err != nil {
 				return err
 			}
 			fmt.Println(T("backup.done", file))

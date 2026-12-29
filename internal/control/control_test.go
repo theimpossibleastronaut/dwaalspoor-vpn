@@ -153,6 +153,9 @@ func TestAgentLimits(t *testing.T) {
 	if b := ask("tools/call", `{"name":"service_add","arguments":{"name":"web","port":8080,"target":"127.0.0.1:80","allow":["marty.dwaalspoor"]}}`); !strings.Contains(b, `\"exposed\":true`) {
 		t.Error("valid request refused:", b)
 	}
+	if b := ask("tools/call", `{"name":"service_add","arguments":{"name":"web","port":8081,"target":"127.0.0.1:81","allow":["marty.dwaalspoor"]}}`); !strings.Contains(b, `"isError":true`) {
+		t.Error("an agent replaced a service:", b)
+	}
 	if l, _ := s.n.St.Audit("", 9, 0); len(l) != 3 || l[0].Action != "service_add" || l[0].Who != "agent:default" || l[0].Result != "ok" || l[1].Result != "failed" || l[2].Action != "denied" {
 		t.Error("audit log", l)
 	}

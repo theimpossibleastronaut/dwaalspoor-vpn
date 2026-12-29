@@ -57,6 +57,11 @@ func TestAttacks(t *testing.T) {
 		t.Fatal("router without proof of work accepted")
 	}
 
+	// Port 0 is nowhere. Asking others to dial it would only cost them something.
+	if _, err := evil.Link.CheckReachable(ctx, p, 0); err == nil {
+		t.Error("port 0 was tried")
+	}
+
 	// 3. Garbage: random cells, gateway packets and DHT fragments over a real link.
 	for range 20000 {
 		f := link.NewFrame(byte(1+rand.IntN(4)), rand.Uint32())

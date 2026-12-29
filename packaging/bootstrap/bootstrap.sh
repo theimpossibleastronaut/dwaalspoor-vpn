@@ -72,7 +72,9 @@ add() {
     n=1; while [ -e "$ETC/$n.env" ]; do n=$((n + 1)); done
     own=yes bits=128
     case $a in *:*) ;; *) bits=32 ;; esac
-    ip -o address show | grep -qF " $a/" && own=no # it exists: never add or remove it
+    # It exists: never add or remove it. No "grep -q": that can stop before ip is
+    # done, and then pipefail says that the address is new.
+    [[ $(ip -o address show) == *" $a/"* ]] && own=no
     id "dwaalseed$n" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "dwaalseed$n"
     printf 'ADDRESS=%s\nBITS=%s\nPORT=%s\nINTERFACE=%s\nADD=%s\nNODAD=%s\n' "$a" "$bits" "$PORT" "$iface" "$own" "$([ "$bits" = 128 ] && echo nodad)" >"$ETC/$n.env"
     install -d -m 0755 "$VAR"

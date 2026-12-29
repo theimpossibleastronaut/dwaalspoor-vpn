@@ -42,6 +42,30 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+// Whatever can be stored must be readable at the next start, and must not hide
+// anything from who reads it. An agent can choose most of these texts.
+func TestRefusesBadText(t *testing.T) {
+	c, _ := Load(t.TempDir())
+	for _, x := range [][2]string{{"participate.bandwidth_mbit", "NaN"}, {"participate.bandwidth_mbit", "+Inf"}, {"participate.bandwidth_mbit", "-1"},
+		{"network.id", "a\ab"}, {"network.id", "a\vb"}, {"network.id", "a\x1b[2Kb"}, {"network.id", "a\nb"}, {"network.id", "a\u202eb"}, {"network.id", "a\xffb"}, {"exit.allow", "a\x1bb"},
+		{"vpn.interface", ""}, {"vpn.interface", "../x"}, {"vpn.interface", "-x"}, {"vpn.interface", "a;reboot"}, {"vpn.interface", "a$(x)"}} {
+		if c.Set(x[0], x[1]) == nil {
+			t.Errorf("accepted %q", x)
+		}
+	}
+	for _, x := range [][2]string{{"participate.bandwidth_mbit", "0"}, {"network.id", "réseau 1"}, {"vpn.interface", "tun7"}, {"vpn.interface", "Dwaalspoor VPN-2"}} {
+		if err := c.Set(x[0], x[1]); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, s := range []Service{{Name: "a\nb"}, {Name: "a", Allow: []string{"\x1b[1A"}}} {
+		s.Port, s.Target = 80, "127.0.0.1:80"
+		if s.Validate() == nil {
+			t.Errorf("accepted %+v", s)
+		}
+	}
+}
+
 // A config of version 0.1 must keep its meaning: vpn.tun became vpn.adapter.
 func TestOldTunSetting(t *testing.T) {
 	for old, want := range map[string]string{"tun = false": "none", "tun = true": "auto", "": "auto"} {

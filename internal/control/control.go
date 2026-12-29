@@ -60,7 +60,6 @@ type Server struct {
 	codes    map[string]time.Time
 	sessions map[[32]byte]time.Time
 	tokens   []Token
-	fails    *limit.Bucket
 	limits   [3]*limit.Bucket // for agents, by kind of tool: nobody can bury one line in the audit log under thousands of others
 	stop     func(restart bool)
 }
@@ -90,7 +89,7 @@ func tokenFile(path string) (string, error) {
 // Serve opens the control server. old is the one from before a restart, or nil:
 // whoever was logged in stays logged in.
 func Serve(n *node.Node, dir string, stop func(restart bool), old *Server) (*Server, error) {
-	s := &Server{n: n, dir: dir, codes: map[string]time.Time{}, sessions: map[[32]byte]time.Time{}, fails: limit.NewBucket(0.5, 20),
+	s := &Server{n: n, dir: dir, codes: map[string]time.Time{}, sessions: map[[32]byte]time.Time{},
 		limits: [3]*limit.Bucket{reads: limit.NewBucket(3, 30), reaches: limit.NewBucket(0.5, 30), writes: limit.NewBucket(0.2, 30)}, stop: stop}
 	if old != nil {
 		old.mu.Lock()
@@ -188,11 +187,7 @@ func owner(r *http.Request) string {
 func (s *Server) authorized(r *http.Request) bool {
 	if t, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 		h := sum(t)
-		if cryptox.Equal(h[:], s.admin[:]) {
-			return true
-		}
-		s.fails.Allow(1)
-		return false
+		return cryptox.Equal(h[:], s.admin[:])
 	}
 	c, err := r.Cookie(cookie)
 	if err != nil {

@@ -224,10 +224,7 @@ func cmdReseed() *cobra.Command {
 			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 				return err
 			}
-			if err := os.WriteFile(out+".tmp", b, 0o644); err != nil {
-				return err
-			}
-			return os.Rename(out+".tmp", out) // a visitor never sees half a file
+			return config.WriteFile(out, b, 0o644)
 		}}
 	mk.Flags().StringVarP(&out, "out", "o", "", T("flag.out"))
 	ck := &cobra.Command{Use: "check [host]", Short: T("cmd.reseed.check"), Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, a []string) error {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"dwaalspoor-vpn/internal/store"
 )
@@ -54,6 +55,18 @@ var (
 	reName = regexp.MustCompile(`\b[a-z0-9.-]+\.dwaalspoor\b`)
 )
 
+// OneLine replaces everything that is not ordinary text. Strangers and agents
+// choose a part of what we show, and a terminal obeys what is hidden in it: that
+// could remove or invent a line.
+func OneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsGraphic(r) {
+			return r
+		}
+		return ' '
+	}, s)
+}
+
 func (l *Logger) log(level int, area, format string, a ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -61,7 +74,7 @@ func (l *Logger) log(level int, area, format string, a ...any) {
 	if level < l.level {
 		return
 	}
-	msg := fmt.Sprintf(format, a...)
+	msg := OneLine(fmt.Sprintf(format, a...))
 	if l.redact {
 		msg = reName.ReplaceAllString(reIP.ReplaceAllString(msg, "[ip]"), "[name].dwaalspoor")
 	}

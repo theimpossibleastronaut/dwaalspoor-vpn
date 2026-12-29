@@ -198,7 +198,11 @@ func (t *Transport) open() error {
 	return nil
 }
 
-func (t *Transport) Port() int { return t.port }
+func (t *Transport) Port() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.port
+}
 
 // udp is the network for our sockets.
 func (t *Transport) udp() string {
@@ -755,6 +759,9 @@ func (t *Transport) internal(ctx context.Context, p *Peer, typ byte, b []byte) (
 		t.mu.Lock()
 		tr := t.tr
 		t.mu.Unlock()
+		if tr == nil { // between two sockets, see Rebind
+			return nil, ErrRefused
+		}
 		go func() { // three tiny packets open our side of the NAT
 			for range 3 {
 				tr.WriteTo(append([]byte{0}, cryptox.Random(15)...), net.UDPAddrFromAddrPort(a))
@@ -764,14 +771,19 @@ func (t *Transport) internal(ctx context.Context, p *Peer, typ byte, b []byte) (
 		return nil, nil
 	case rpcDialback:
 		a := netip.AddrPortFrom(p.Remote.Addr(), r.U16()) // only ever the address the request came from
-		if r.Done() != nil {
+		// When nobody would dial it, all others would refuse, one after the other.
+		if r.Done() != nil || !t.Valid(a) {
 			return nil, ErrRefused
 		}
+		tries := 0
 		req := w.Hash(p.Hash).Addr(a).B
 		for _, q := range t.Peers() { // map order is random
 			if q != p && q.Info().Has(wire.CapRelay|wire.CapReachable) && q.Info().Address([]netip.AddrPort{a}).IsValid() && Range(q.Remote.Addr()) != Range(p.Remote.Addr()) {
 				if out, err := q.Request(ctx, rpcDialbackFor, req); err == nil {
 					return out, nil
+				}
+				if tries++; tries == 3 {
+					break
 				}
 			}
 		}

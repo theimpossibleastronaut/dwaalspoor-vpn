@@ -99,7 +99,7 @@ func (s *Store) auditAdd(ref int64, level int, who, action, detail string) (int6
 	if _, err := tx.Exec("INSERT INTO audit VALUES(?,?,?,?,?,?,?,?)", id, ref, ts, level, who, action, detail, head.hash); err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec("INSERT INTO meta(k,v) VALUES('audit-head',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", head.encode()); err != nil {
+	if _, err := tx.Exec(putMeta, "audit-head", head.encode()); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()
@@ -238,7 +238,7 @@ func (s *Store) PruneAudit(days int) error {
 	if _, err := tx.Exec("DELETE FROM audit WHERE id<=?", m.id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("INSERT INTO meta(k,v) VALUES('audit-start',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", m.encode()); err != nil {
+	if _, err := tx.Exec(putMeta, "audit-start", m.encode()); err != nil {
 		return err
 	}
 	return tx.Commit()

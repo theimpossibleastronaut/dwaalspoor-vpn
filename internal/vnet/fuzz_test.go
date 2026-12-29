@@ -22,7 +22,7 @@ func FuzzPacket(f *testing.F) {
 	f.Add(append([]byte{0x60, 0, 0, 0, 0, 16, 0, 64}, make([]byte, 48)...))
 	f.Add(append([]byte{0x60, 0, 0, 0, 0, 16, 58, 64}, make([]byte, 48)...))
 	cfg, _ := config.Load(f.TempDir())
-	n := &Net{o: Options{Cfg: cfg}, ctx: f.Context()}
+	n := &Net{o: Options{Cfg: cfg, Self: func(netip.Addr) bool { return false }}, ctx: f.Context()}
 	n.ct.m = map[flow]*state{}
 	st, err := newStack(true)
 	if err != nil {

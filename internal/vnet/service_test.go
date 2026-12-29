@@ -10,7 +10,22 @@ import (
 
 	"dwaalspoor-vpn/internal/config"
 	"dwaalspoor-vpn/internal/ident"
+	"dwaalspoor-vpn/internal/session"
 )
+
+// Aliases are a table that can be full. Who may not come in gets no place in it.
+func TestClosedDoorCostsNothing(t *testing.T) {
+	cfg, _ := config.Load(t.TempDir())
+	keys := &session.Endpoint{Keys: ident.NewDest()}
+	n := &Net{o: Options{Cfg: cfg, Svc: keys, Client: keys}, alias: map[ident.Hash]netip.Addr{}, unalias: map[netip.Addr]ident.Hash{},
+		svcs: map[svcKey]*service{{protoUDP, 80}: {Service: config.Service{Allow: []string{"friend.dwaalspoor"}}}}}
+	for _, port := range []uint16{80, 81} {
+		n.fromServiceSession(&session.Session{Remote: ident.Hash{1}}, session.KindIP, udp4(wireSender.String(), wireReceiver.String(), 1000, port, nil))
+	}
+	if len(n.alias) != 0 || n.Blocked.Load() != 2 {
+		t.Error("a stranger got an alias", n.alias, n.Blocked.Load())
+	}
+}
 
 // A change of the services must not fail, or break a service, because a visitor
 // is still connected to one of them.
