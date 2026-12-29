@@ -32,18 +32,23 @@ type loops struct {
 }
 
 type loop struct {
+	h     ident.Hash
 	used  time.Time
 	close []func() error
 }
 
 // loopAddr is the loopback address of a destination: the same numbers as its
 // IPv4 alias, so it is usually stable too.
-func (n *Net) loopAddr(h ident.Hash) netip.Addr {
+func (n *Net) loopAddr(h ident.Hash) (netip.Addr, bool) {
 	if h == n.o.Svc.Keys.Hash {
-		return loopOwn
+		return loopOwn, true
 	}
-	b := n.alias4(h).As4()
-	return netip.AddrFrom4([4]byte{127, 19, b[2], b[3]})
+	a, ok := n.alias4(h)
+	if !ok {
+		return a, false
+	}
+	b := a.As4()
+	return netip.AddrFrom4([4]byte{127, 19, b[2], b[3]}), true
 }
 
 // StartLoopback opens the DNS server for this mode. From then on every name
@@ -94,13 +99,22 @@ func (s *loops) drop(f func(*loop) bool) {
 }
 
 // openLoop makes sure a destination can be reached on its loopback address.
-func (n *Net) openLoop(h ident.Hash) netip.Addr {
-	a, s := n.loopAddr(h), n.loop.Load()
+func (n *Net) openLoop(h ident.Hash) (netip.Addr, bool) {
+	a, ok := n.loopAddr(h)
+	if !ok {
+		return a, false
+	}
+	s := n.loop.Load()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if x := s.m[a]; x != nil {
+	if x := s.m[a]; x != nil && x.h == h {
 		x.used = time.Now()
-		return a
+		return a, true
+	} else if x != nil { // this address was of somebody else, long ago
+		for _, c := range x.close {
+			c()
+		}
+		delete(s.m, a)
 	}
 	if len(s.m) >= maxLoops { // make room: the one that was not used for the longest time
 		var old netip.Addr
@@ -114,7 +128,7 @@ func (n *Net) openLoop(h ident.Hash) netip.Addr {
 		}
 		delete(s.m, old)
 	}
-	x := &loop{used: time.Now()}
+	x := &loop{h: h, used: time.Now()}
 	for _, p := range s.ports {
 		at := netip.AddrPortFrom(a, uint16(p))
 		if l, err := net.Listen("tcp4", at.String()); err == nil {
@@ -132,7 +146,7 @@ func (n *Net) openLoop(h ident.Hash) netip.Addr {
 		}
 	}
 	s.m[a] = x
-	return a
+	return a, true
 }
 
 func (n *Net) loopTCP(l net.Listener, h ident.Hash, port uint16) {

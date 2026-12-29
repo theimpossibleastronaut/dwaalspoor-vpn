@@ -31,6 +31,7 @@ To check: open a site on the device that shows your IP address. It should show t
 - **If the node is in `split`,** only `.dwaalspoor` goes through the network. The rest of your TV goes directly, with your own IP address.
 - **The kill switch applies to them too.** If the node crashes in `full`, those devices have no internet. If you stop it yourself on a computer that also forwards traffic for Docker or something else, they go directly again.
 - **The outside world does not see that there is a TV behind it.** All connections start anew from your node.
+- **Those devices are guests.** They do not get to services of this node that have an `--allow` list, or to the networks in `lan.reach`. Only your own devices there? `sudo dwaalspoor-vpn config set gateway.trusted true` gives them the same access as this computer. To services of others they always look like this node: whoever lets your node in, lets them in too.
 
 **Pitfalls**
 
@@ -79,7 +80,7 @@ Your NAS at `192.168.1.20` is called `10.44.1.20` there.
 **Pitfalls**
 
 - **Ping does not work,** only TCP and UDP. Test with the site or program itself.
-- **Names of devices at home do not work,** such as `nas.local` or `printer.lan`. Use the IP address.
+- **Names of devices at home do not work,** such as `nas.local` or `printer.lan`. Use the IP address. In `full` mode that is also true for an ordinary internet name that points to an address at home. Otherwise any website could let your browser talk to your devices.
 - **Whoever may enter can reach the whole range.** If someone needs only one program, expose a [service](services.md) instead. That is safer.
 - **If you lose the laptop,** take it off the list: `sudo dwaalspoor-vpn config set lan.allow ''` and restart the node at home. The laptop has its own key, so the rest of your network does not have to change.
 - **On Windows and BSD** this feature is built but not tested on a real system. Only the side that calls home (`reach`) makes a route there.

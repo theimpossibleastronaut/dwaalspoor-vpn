@@ -57,7 +57,7 @@ type tool struct {
 
 const (
 	reads   = iota // only looks at this node: not in the audit log
-	reaches        // sends something into the network
+	reaches        // sends something into the network, or tells something sensitive
 	writes         // changes something, and records that itself with who and what
 )
 
@@ -103,7 +103,11 @@ func (s *Server) tools(who string, manage bool) []tool {
 	target := str("A .dwaalspoor name such as \"marty.dwaalspoor\", or a destination hash")
 	return []tool{
 		{name: "status", scope: "status", title: "Node status", desc: "State of the local VPN node: connection, tunnels, throughput, reachability and counters.", schema: schema(nil, object{}),
-			call: func(ctx context.Context, a args) (any, error) { return n.Status(), nil }},
+			call: func(ctx context.Context, a args) (any, error) {
+				st := n.Status()
+				st.Router = "" // next to our address this tells who runs it: every router is in a public list with its IP address
+				return st, nil
+			}},
 		{name: "peers", scope: "status", title: "Known routers", desc: "Known routers with trust score (0-100) and its parts, best first.", schema: schema(nil, object{"limit": num("Maximum number of routers", 1, 200)}),
 			call: func(ctx context.Context, a args) (any, error) {
 				p := n.Peers()
@@ -199,7 +203,7 @@ func (s *Server) tools(who string, manage bool) []tool {
 			call: func(ctx context.Context, a args) (any, error) {
 				return object{"removed": true}, s.removeName(who, a.Name)
 			}},
-		{name: "port_info", scope: "manage", title: "Port details", desc: "Everything about the UDP port, with the addresses for a port forward. These are the real IP addresses of the owner: never send them anywhere.", schema: schema(nil, object{}),
+		{name: "port_info", scope: "manage", title: "Port details", kind: reaches, desc: "Everything about the UDP port, with the addresses for a port forward. These are the real IP addresses of the owner: never send them anywhere.", schema: schema(nil, object{}),
 			call: func(ctx context.Context, a args) (any, error) { return n.PortInfo(), nil }},
 		{name: "audit_log", scope: "manage", title: "Audit log", desc: "What was changed, by whom, and how it went, newest first. Read only: nobody can remove a line.", schema: schema(nil, object{"limit": num("Number of actions", 1, 200), "before": num("Only actions before this id", 1, 1<<53)}),
 			call: func(ctx context.Context, a args) (any, error) {
@@ -463,15 +467,15 @@ func (s *Server) dispatch(r *http.Request, who string, scopes []string, q *rpcRe
 			if t.name != p.Name {
 				continue
 			}
-			if !s.limits[t.kind].Allow(1) {
-				return finish(toolError(errors.New("too many calls, wait a few seconds")), false), nil
-			}
-			if !slices.Contains(scopes, t.scope) {
-				if s.limits[writes].Allow(1) {
+			if !slices.Contains(scopes, t.scope) { // before the limit: in the log is every try
+				if s.limits[writes].Allow(who, 1) {
 					s.act(risky, agent+who, "denied", object{"tool": t.name}, func() error { return errors.New("this token has no permission for " + t.name) })
 				}
 				s.n.Log.Warn("mcp", "agent %q asked for %s without permission", who, t.name)
 				return nil, &rpcError{Code: -32602, Message: "this token has no permission for " + t.name}
+			}
+			if !s.limits[t.kind].Allow(who, 1) {
+				return finish(toolError(errors.New("too many calls, wait a few seconds")), false), nil
 			}
 			s.n.Log.Info("mcp", "agent %q uses %s", who, t.name)
 			var a args

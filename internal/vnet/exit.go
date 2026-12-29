@@ -37,7 +37,7 @@ type exitNode struct {
 	alias  map[aliasKey]netip.Addr // every client looks like 198.18.77.x: give each its own
 	back   map[netip.Addr]*aliasRef
 	next   uint32
-	flows  map[netip.Addr]*atomic.Int64
+	who    map[ident.Hash]*guest
 	open   atomic.Int64 // of everybody together
 	live   map[*live]bool
 	Denied atomic.Uint64
@@ -47,6 +47,19 @@ type exitNode struct {
 // nothing, so a limit per client is not enough: every flow is an open file, and
 // without files the whole node stops working.
 const maxExitFlows = 8192
+
+// A client chooses its own IPv4 address, so without a limit it could take all
+// places in the table. It needs one for its programs and one for the node itself.
+const (
+	maxExitAddrs = 60000
+	maxPerGuest  = 8
+)
+
+// guest is one client, with all its addresses.
+type guest struct {
+	flows atomic.Int64
+	addrs int
+}
 
 // aliasKey is a client, not a session: a flow survives when a client makes a
 // new session.
@@ -66,7 +79,7 @@ func newExit(n *Net) (*exitNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &exitNode{n: n, st: st, alias: map[aliasKey]netip.Addr{}, back: map[netip.Addr]*aliasRef{}, flows: map[netip.Addr]*atomic.Int64{}, live: map[*live]bool{}}
+	e := &exitNode{n: n, st: st, alias: map[aliasKey]netip.Addr{}, back: map[netip.Addr]*aliasRef{}, who: map[ident.Hash]*guest{}, live: map[*live]bool{}}
 	for _, p := range n.o.Cfg.Exit.BlockNets {
 		x, err := netip.ParsePrefix(p)
 		if err != nil {
@@ -148,40 +161,88 @@ func (e *exitNode) take(s *session.Session, b []byte, own bool) {
 		return
 	}
 	k, now := aliasKey{s.Remote, i.src, own}, time.Now().Unix()
-	if i.src.Is6() {
-		if !own && i.src != s.Addr {
-			return
-		}
-		e.mu.Lock()
-		if r := e.back[i.src]; r != nil && r.key != k && now-r.last < 600 { // somebody else has this address
-			e.mu.Unlock()
-			return
-		}
-		e.back[i.src] = &aliasRef{k, s, now}
-		e.mu.Unlock()
-		e.st.inject(b)
+	if i.src.Is6() && !own && i.src != s.Addr {
 		return
 	}
-	e.mu.Lock()
-	a, ok := e.alias[k]
+	a, ok := e.place(k, s, now)
 	if !ok {
-		if len(e.alias) > 60000 {
-			e.mu.Unlock()
-			return
+		return
+	}
+	if a.Is4() {
+		rewrite4(b, 12, a)
+	}
+	e.st.inject(b)
+}
+
+// place finds the address that a client has in our stack, or gives it one.
+func (e *exitNode) place(k aliasKey, s *session.Session, now int64) (a netip.Addr, ok bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a = k.a
+	if a.Is4() {
+		a = e.alias[k]
+	}
+	r := e.back[a]
+	if r != nil && r.key != k {
+		if now-r.last < 600 { // somebody else has this address
+			return a, false
 		}
-		for { // 100.64.0.0/10
-			e.next = (e.next + 1) & 0x3fffff
-			a = netip.AddrFrom4([4]byte{100, 64 | byte(e.next>>16), byte(e.next >> 8), byte(e.next)})
-			if e.back[a] == nil {
-				break
+		e.forget(a, r)
+		r = nil
+	}
+	if r == nil {
+		if len(e.back) >= maxExitAddrs && !e.tidy(now) {
+			return a, false
+		}
+		g := e.who[k.h]
+		if g == nil {
+			g = &guest{}
+			e.who[k.h] = g
+		}
+		if g.addrs >= maxPerGuest {
+			return a, false
+		}
+		g.addrs++
+		if k.a.Is4() {
+			for { // 100.64.0.0/10
+				e.next = (e.next + 1) & 0x3fffff
+				a = netip.AddrFrom4([4]byte{100, 64 | byte(e.next>>16), byte(e.next >> 8), byte(e.next)})
+				if e.back[a] == nil {
+					break
+				}
 			}
+			e.alias[k] = a
 		}
-		e.alias[k] = a
 	}
 	e.back[a] = &aliasRef{k, s, now}
-	e.mu.Unlock()
-	rewrite4(b, 12, a)
-	e.st.inject(b)
+	return a, true
+}
+
+// forget drops one address. e.mu is held.
+func (e *exitNode) forget(a netip.Addr, r *aliasRef) {
+	delete(e.back, a)
+	delete(e.alias, r.key)
+	if g := e.who[r.key.h]; g != nil {
+		if g.addrs--; g.addrs <= 0 && g.flows.Load() == 0 {
+			delete(e.who, r.key.h)
+		}
+	}
+}
+
+// tidy makes room in a full table: it looks at a few addresses and drops those that
+// were quiet for a minute and have no connections.
+func (e *exitNode) tidy(now int64) (found bool) {
+	n := 0
+	for a, r := range e.back {
+		if g := e.who[r.key.h]; now-r.last > 60 && (g == nil || g.flows.Load() == 0) {
+			e.forget(a, r)
+			found = true
+		}
+		if n++; n >= 100 {
+			break
+		}
+	}
+	return
 }
 
 func (e *exitNode) toSession(b []byte) {
@@ -266,21 +327,25 @@ func (e *exitNode) sweep() {
 	}
 	for a, r := range e.back {
 		if r.last < old {
-			delete(e.back, a)
-			delete(e.alias, r.key)
-			delete(e.flows, a)
+			e.forget(a, r)
+		}
+	}
+	for h, g := range e.who {
+		if g.addrs <= 0 && g.flows.Load() == 0 {
+			delete(e.who, h)
 		}
 	}
 }
 
-// claim counts the open flows of one client.
+// claim counts the open flows of one client, over all addresses that it uses.
 func (e *exitNode) claim(a netip.Addr) (release func(), ok bool) {
 	e.mu.Lock()
-	c := e.flows[a]
-	if c == nil {
-		c = &atomic.Int64{}
-		e.flows[a] = c
+	r := e.back[a]
+	if r == nil || e.who[r.key.h] == nil {
+		e.mu.Unlock()
+		return nil, false
 	}
+	c := &e.who[r.key.h].flows
 	e.mu.Unlock()
 	if c.Add(1) > int64(e.n.o.Cfg.Exit.MaxFlows) || e.open.Load() >= maxExitFlows {
 		c.Add(-1)

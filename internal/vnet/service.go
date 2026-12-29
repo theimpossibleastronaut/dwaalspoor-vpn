@@ -128,15 +128,38 @@ func (n *Net) learnNames(list ...string) {
 	}
 }
 
+// reviewNames looks up all names in lists again. Who does not have the name any
+// more has no access any more.
+func (n *Net) reviewNames() {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	for a := range n.allow {
+		if _, err := ident.ParseHash(a); err != nil {
+			go n.resolveOnce(a)
+		}
+	}
+}
+
+func (n *Net) resolveOnce(name string) bool {
+	ctx, cancel := context.WithTimeout(n.ctx, 30*time.Second)
+	defer cancel()
+	h, err := n.o.Resolve(ctx, name)
+	if err != nil {
+		return false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	k := strings.ToLower(name)
+	if old, ok := n.allow[k]; ok && old != h {
+		n.o.Log.Warn("access", "%s has another owner now: in your lists it means the new one. Use the long address to be sure", name)
+	}
+	n.allow[k] = h
+	return true
+}
+
 func (n *Net) resolveAllowed(name string) {
 	for n.ctx.Err() == nil {
-		ctx, cancel := context.WithTimeout(n.ctx, 30*time.Second)
-		h, err := n.o.Resolve(ctx, name)
-		cancel()
-		if err == nil {
-			n.mu.Lock()
-			n.allow[strings.ToLower(name)] = h
-			n.mu.Unlock()
+		if n.resolveOnce(name) {
 			return
 		}
 		select {
@@ -243,7 +266,7 @@ func (n *Net) proxyV2(src net.Addr, port uint16) []byte {
 	b := append([]byte("\r\n\r\n\x00\r\nQUIT\n"), 0x21, 0x21, 0, 36)
 	s, _ := netip.ParseAddrPort(src.String())
 	from := s.Addr()
-	if h, ok := n.hashOf4(from); ok {
+	if h, ok := n.visitors.hash(from); ok {
 		from = ident.Addr(h)
 	}
 	x, y := from.As16(), n.svcA.As16()

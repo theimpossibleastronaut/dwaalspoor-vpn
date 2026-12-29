@@ -10,6 +10,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -110,13 +111,13 @@ type Transport struct {
 	perRange   *limit.Keyed[netip.Prefix] // new connections per network range
 	diag       *limit.Keyed[ident.Hash]   // introductions and dialbacks per peer
 	work       *limit.Keyed[ident.Hash]   // all other requests per peer
+	favours    *limit.Keyed[netip.Prefix] // packets that others make us send to a network
 	greeting   map[*quic.Conn]time.Time   // connections that did not say yet who they are
 	needed     map[ident.Hash]bool        // see Options.Needed, a second old at most
 	neededAt   time.Time
 	reset      quic.StatelessResetKey
 
 	In, Out, Dropped atomic.Uint64
-	observed         func(netip.AddrPort, ident.Hash)
 }
 
 type dial struct {
@@ -143,15 +144,15 @@ func New(o Options) (*Transport, error) {
 		unproven:   limit.NewKeyed[netip.Prefix](0.5, 5, 20000),
 		perRange:   limit.NewKeyed[netip.Prefix](2, 20, 20000),
 		diag:       limit.NewKeyed[ident.Hash](0.2, 10, 20000),
-		work:       limit.NewKeyed[ident.Hash](10, 60, 20000)}
+		work:       limit.NewKeyed[ident.Hash](10, 60, 20000),
+		favours:    limit.NewKeyed[netip.Prefix](0.2, 10, 20000)}
 	if o.AllowPrivate {
+		t.favours = limit.NewKeyed[netip.Prefix](1000, 1000, 20000)
 		t.perRange = limit.NewKeyed[netip.Prefix](1000, 1000, 20000)
 	}
 	rand.Read(t.reset[:])
 	return t, t.open()
 }
-
-func (t *Transport) SetObserved(f func(netip.AddrPort, ident.Hash)) { t.observed = f }
 
 func (t *Transport) open() error {
 	lc := net.ListenConfig{Control: t.o.Control}
@@ -278,22 +279,27 @@ func (t *Transport) greeted(c *quic.Conn) {
 // spare finds the link we can miss best, when all places are taken. Somebody who
 // takes places to keep others out has many links from few networks, or links that
 // do nothing. So: first the links that no tunnel needs, of those the network with
-// the most links, and of those the one that was quiet for the longest time.
+// the most links, and of those the one that was quiet for the longest time. A link
+// that tunnels do need only goes when its network has more places than the
+// newcomer's would get: otherwise knocking would be a way to break tunnels.
 // t.mu is held.
-func (t *Transport) spare(need map[ident.Hash]bool) (out *Peer) {
+func (t *Transport) spare(need map[ident.Hash]bool, from netip.Addr) (out *Peer) {
 	crowd := map[netip.Prefix]int{}
 	for _, p := range t.peers {
 		crowd[connRange(p.Remote.Addr())]++
 	}
 	best := [3]int64{-1}
 	for h, p := range t.peers {
-		k := [3]int64{0, int64(crowd[connRange(p.Remote.Addr())]), time.Now().Unix() - p.used.Load()}
+		k := [3]int64{0, int64(crowd[connRange(p.Remote.Addr())]), time.Now().Unix() - p.busy.Load()}
 		if !p.Client && !need[h] && !t.introduces(p.Info()) {
 			k[0] = 1
 		}
 		if slices.Compare(k[:], best[:]) > 0 {
 			best, out = k, p
 		}
+	}
+	if best[0] == 0 && best[1] <= int64(crowd[connRange(from)])+1 {
+		return nil
 	}
 	return
 }
@@ -381,6 +387,7 @@ func (t *Transport) authenticate(ctx context.Context, c *quic.Conn, want ident.H
 	p := &Peer{t: t, c: c, Hash: h, Client: client, Remote: remote, Since: time.Now(), queue: make(chan []byte, 768), Seen: seen}
 	p.info.Store(info)
 	p.used.Store(time.Now().Unix())
+	p.busy.Store(time.Now().Unix())
 	if err := t.o.Handler.PeerUp(p); err != nil {
 		return nil, err
 	}
@@ -400,14 +407,17 @@ func (t *Transport) authenticate(ctx context.Context, c *quic.Conn, want ident.H
 			t.mu.Lock()
 			t.needed, t.neededAt = need, time.Now()
 		}
-		if out = t.spare(t.needed); out == nil {
+		if out = t.spare(t.needed, remote.Addr()); out == nil {
 			t.mu.Unlock()
 			return nil, errors.New("too many peers")
 		}
 		delete(t.peers, out.Hash)
 	}
-	old := t.peers[h]
-	t.peers[h], t.links[p] = p, true
+	stay, old := p, t.peers[h]
+	if old != nil && old.Alive() && time.Since(old.Since) < 10*time.Second && old.first(p, t.o.Keys.Hash) {
+		stay, old = old, p
+	}
+	t.peers[h], t.links[p] = stay, true
 	t.mu.Unlock()
 	if out != nil {
 		t.o.Log.Debug("link", "all %d places taken, closing the link with %s", t.o.MaxPeers, out.Hash.Short())
@@ -423,9 +433,6 @@ func (t *Transport) authenticate(ctx context.Context, c *quic.Conn, want ident.H
 		t.o.OnRemote(remote.Addr(), true)
 	}
 	t.tried(remote.Addr(), true)
-	if t.observed != nil {
-		t.observed(seen, h)
-	}
 	go p.writer()
 	go p.datagrams()
 	go p.streams()
@@ -446,7 +453,13 @@ func (t *Transport) authenticate(ctx context.Context, c *quic.Conn, want ident.H
 			t.o.Handler.PeerDown(p)
 		}
 	}()
-	return p, nil
+	return stay, nil
+}
+
+// Favour tells whether we may still connect to a network because a stranger asks
+// for it. Otherwise we knock on doors for everybody.
+func (t *Transport) Favour(a netip.AddrPort) bool {
+	return t.Dialable(a) && t.favours.Allow(connRange(a.Addr()), 1)
 }
 
 func (t *Transport) Peer(h ident.Hash) *Peer {
@@ -678,6 +691,7 @@ var reserved = []netip.Prefix{
 	netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("fec0::/10"), netip.MustParsePrefix("::/96"),
 }
 
 // Public reports whether ip is an ordinary address on the internet.
@@ -743,8 +757,10 @@ func (t *Transport) internal(ctx context.Context, p *Peer, typ byte, b []byte) (
 	w := &wire.Writer{}
 	switch typ {
 	case rpcIntroduce:
+		// Only for a router that says itself that we introduce it. Otherwise anyone
+		// could ask who has a link with us.
 		target := t.Peer(r.Hash())
-		if r.Done() != nil || target == nil {
+		if r.Done() != nil || target == nil || !t.introduces(target.Info()) {
 			return nil, ErrRefused
 		}
 		if _, err := target.Request(ctx, rpcPunch, w.Addr(p.Remote).B); err != nil {
@@ -753,7 +769,7 @@ func (t *Transport) internal(ctx context.Context, p *Peer, typ byte, b []byte) (
 		return (&wire.Writer{}).Addr(target.Remote).B, nil
 	case rpcPunch:
 		a := r.Addr()
-		if r.Done() != nil || !t.Dialable(a) || !t.diag.Allow(p.Hash, 0.25) {
+		if r.Done() != nil || !t.diag.Allow(p.Hash, 0.25) || !t.Favour(a) {
 			return nil, ErrRefused
 		}
 		t.mu.Lock()
@@ -790,7 +806,7 @@ func (t *Transport) internal(ctx context.Context, p *Peer, typ byte, b []byte) (
 		return t.probe(ctx, p.Hash, a), nil
 	case rpcDialbackFor:
 		h, a := r.Hash(), r.Addr()
-		if r.Done() != nil || !t.Dialable(a) {
+		if r.Done() != nil || !t.Favour(a) {
 			return nil, ErrRefused
 		}
 		return t.probe(ctx, h, a), nil
@@ -860,6 +876,13 @@ func (t *Transport) shutdown() {
 
 func (t *Transport) Close() { t.shutdown() }
 
+// first decides which of two links stays when two routers called each other at the
+// same moment. Both must choose the same one, or they each close the other's: it
+// is the one that the router with the lowest hash made.
+func (p *Peer) first(other *Peer, self ident.Hash) bool {
+	return p.Client != other.Client && p.Client == (bytes.Compare(self[:], p.Hash[:]) < 0)
+}
+
 // ---------------------------------------------------------------------------
 
 // Peer is an authenticated link to another router.
@@ -873,8 +896,9 @@ type Peer struct {
 	Since  time.Time
 	info   atomic.Pointer[wire.RouterInfo]
 	queue  chan []byte
-	used   atomic.Int64
-	slow   atomic.Bool // path MTU too small: cells use a stream
+	used   atomic.Int64 // for something of the link itself
+	busy   atomic.Int64 // for anything, also the tunnels of others
+	slow   atomic.Bool  // path MTU too small: cells use a stream
 }
 
 func (p *Peer) Info() *wire.RouterInfo     { return p.info.Load() }
@@ -926,6 +950,7 @@ func (p *Peer) writer() {
 			return
 		}
 		p.t.Out.Add(FrameSize)
+		p.busy.Store(time.Now().Unix())
 		if f[0] != KindCell { // links with only tunnel cells are kept alive by those tunnels
 			p.used.Store(time.Now().Unix())
 		}

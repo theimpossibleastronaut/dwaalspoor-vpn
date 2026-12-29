@@ -178,27 +178,27 @@ func Up(s Setup) (*Interface, error) {
 		})
 	}
 	cmds := [][]string{
-		{"netsh", "interface", "ipv4", "set", "address", "name=" + s.Name, "static", vnet.TUN4.String(), "255.254.0.0", "store=active"},
-		{"netsh", "interface", "ipv4", "set", "subinterface", s.Name, fmt.Sprintf("mtu=%d", MTU), "store=active"},
+		{netsh, "interface", "ipv4", "set", "address", "name=" + s.Name, "static", vnet.TUN4.String(), "255.254.0.0", "store=active"},
+		{netsh, "interface", "ipv4", "set", "subinterface", s.Name, fmt.Sprintf("mtu=%d", MTU), "store=active"},
 	}
-	i.NoIPv6 = run("netsh", "interface", "ipv6", "add", "address", "interface="+s.Name, s.Addr6.String()+"/16", "store=active") != nil
+	i.NoIPv6 = run(netsh, "interface", "ipv6", "add", "address", "interface="+s.Name, s.Addr6.String()+"/16", "store=active") != nil
 	if !i.NoIPv6 {
-		cmds = append(cmds, []string{"netsh", "interface", "ipv6", "set", "subinterface", s.Name, fmt.Sprintf("mtu=%d", MTU), "store=active"})
+		cmds = append(cmds, []string{netsh, "interface", "ipv6", "set", "subinterface", s.Name, fmt.Sprintf("mtu=%d", MTU), "store=active"})
 	}
 	if s.Full {
 		cmds = append(cmds,
-			[]string{"netsh", "interface", "ipv4", "add", "route", "0.0.0.0/1", s.Name, "metric=0", "store=active"},
-			[]string{"netsh", "interface", "ipv4", "add", "route", "128.0.0.0/1", s.Name, "metric=0", "store=active"})
+			[]string{netsh, "interface", "ipv4", "add", "route", "0.0.0.0/1", s.Name, "metric=0", "store=active"},
+			[]string{netsh, "interface", "ipv4", "add", "route", "128.0.0.0/1", s.Name, "metric=0", "store=active"})
 	}
 	if s.Full && !i.NoIPv6 {
 		cmds = append(cmds,
-			[]string{"netsh", "interface", "ipv6", "add", "route", "::/1", s.Name, "metric=0", "store=active"},
-			[]string{"netsh", "interface", "ipv6", "add", "route", "8000::/1", s.Name, "metric=0", "store=active"})
+			[]string{netsh, "interface", "ipv6", "add", "route", "::/1", s.Name, "metric=0", "store=active"},
+			[]string{netsh, "interface", "ipv6", "add", "route", "8000::/1", s.Name, "metric=0", "store=active"})
 	}
 	for _, p := range s.Reach {
 		// A high metric: when we are in that network ourselves, the direct way wins.
 		if fam := map[bool]string{true: "ipv4", false: "ipv6"}[p.Addr().Is4()]; fam == "ipv4" || !i.NoIPv6 {
-			cmds = append(cmds, []string{"netsh", "interface", fam, "add", "route", p.String(), s.Name, "metric=5000", "store=active"})
+			cmds = append(cmds, []string{netsh, "interface", fam, "add", "route", p.String(), s.Name, "metric=5000", "store=active"})
 		}
 	}
 	for _, c := range cmds {
@@ -219,8 +219,17 @@ func Up(s Setup) (*Interface, error) {
 	return i, nil
 }
 
+// system32 is where the programs of Windows itself are. It does not ask the
+// environment, because that is of whoever started us.
+func system32(name string) string {
+	d, _ := windows.GetSystemDirectory()
+	return filepath.Join(d, name)
+}
+
+var netsh = system32("netsh.exe")
+
 func powershell(cmd string) error {
-	return run(filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-NonInteractive", "-Command", strings.TrimSpace(cmd)+"; Clear-DnsClientCache")
+	return run(system32(`WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-NonInteractive", "-Command", strings.TrimSpace(cmd)+"; Clear-DnsClientCache")
 }
 
 func dropNRPT() error {

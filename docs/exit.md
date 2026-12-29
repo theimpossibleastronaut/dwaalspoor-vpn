@@ -52,9 +52,13 @@ Websites then see the address of your server. Nobody else can use it, and the ne
 
 | | How | Tested |
 |---|---|---|
-| Linux | Routing rules and a blocking route that stay when the node disappears | yes, also with a hard crash |
+| Linux | Routing rules that stay when the node disappears, with a refusal behind each of them | yes, also with a hard crash |
 | Windows | Filters in the Windows firewall (WFP) that stay until the node runs again or `cleanup` | **only the rules themselves, not yet on real Windows** |
 | FreeBSD, OpenBSD | Blocking routes below the routes of the tunnel | **only the rules themselves, not yet on real BSD** |
+
+What stays open on Linux: private networks, so that your printer and router keep working. DNS is the exception. Questions to a server on your own network are refused too, because that server would see every name you visit. Addresses of `.dwaalspoor` never leave this computer outside the tunnel, also in `split` mode and after a crash.
+
+**On FreeBSD and OpenBSD the protection is weaker.** Those systems cannot tell the packets of the node from the packets of other programs, so the node makes a route around the tunnel for every router it has a link with. Any program on your computer that connects to such an address goes around the tunnel too, and a stranger who runs a router can use that to find your address. DNS to your own network is not blocked either. The node warns about this at the start. Use Linux or Windows for `full` mode if this matters to you.
 
 So try it first on Windows and BSD: end the process with Task Manager or `kill -9`, and see whether you can still get online. That should fail.
 
@@ -75,7 +79,7 @@ dwaalspoor-vpn config set exit.enabled true
 |---|---|---|
 | `exit.block_ports` | `25, 465, 587` | Against spam |
 | `exit.block_nets` | empty | Extra networks you refuse |
-| `exit.max_flows_per_client` | `256` | Connections per user |
+| `exit.max_flows_per_client` | `256` | Connections per user, over all addresses that they use |
 | `exit.hops` | `1` | An exit is public anyway, so few hops gains speed |
 
 Private networks, the machine itself and its own public address are always blocked. Behind NAT that last one is your router at home. So an exit cannot serve as an entrance to your home network.

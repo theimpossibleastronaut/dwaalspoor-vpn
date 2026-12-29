@@ -18,10 +18,10 @@ import (
 
 	"dwaalspoor-vpn/internal/config"
 	"dwaalspoor-vpn/internal/ident"
-	"dwaalspoor-vpn/internal/netdb"
 	"dwaalspoor-vpn/internal/osnet"
 	"dwaalspoor-vpn/internal/store"
 	"dwaalspoor-vpn/internal/tunnel"
+	"dwaalspoor-vpn/internal/vnet"
 	"dwaalspoor-vpn/internal/wire"
 )
 
@@ -242,7 +242,7 @@ func (n *Node) Peers() []Peer {
 	for _, e := range n.DB.Entries() {
 		p := e.Rep.Parts(now)
 		x := Peer{Hash: e.Info.Hash().String(), Score: p.Score, Direct: p.Direct, Age: p.Age, Reach: p.Reach, Consensus: p.Consensus, Votes: p.Votes,
-			Days: now.Sub(e.Rep.First).Hours() / 24, Seen: e.Seen.Unix(), Bandwidth: e.Info.Bandwidth, Caps: caps(e.Info.Caps), Network: netdb.RangeOf(e.Info), Version: e.Info.Version}
+			Days: now.Sub(e.Rep.First).Hours() / 24, Seen: e.Seen.Unix(), Bandwidth: e.Info.Bandwidth, Caps: caps(e.Info.Caps), Network: e.Range(), Version: e.Info.Version}
 		if p.Banned {
 			x.Banned = p.Reason
 		}
@@ -554,7 +554,7 @@ func (n *Node) Fetch(ctx context.Context, raw string, limit int64) (status int, 
 		return 0, "", "", false, err
 	}
 	check := func(u *url.URL) error {
-		if u.Scheme != "http" || !strings.HasSuffix(strings.ToLower(u.Hostname()), "."+ident.TLD) {
+		if u.Scheme != "http" || !vnet.IsOverlayName(u.Hostname()) || strings.ContainsAny(u.Hostname(), ":%[]") {
 			return errors.New("only http:// addresses ending in .dwaalspoor are allowed")
 		}
 		return nil
@@ -570,6 +570,9 @@ func (n *Node) Fetch(ctx context.Context, raw string, limit int64) (status int, 
 		port, err := strconv.ParseUint(p, 10, 16)
 		if err != nil {
 			return nil, err
+		}
+		if !vnet.IsOverlayName(h) { // whatever a library made of it
+			return nil, errors.New("not a .dwaalspoor name")
 		}
 		return n.Net.Dial(ctx, h, uint16(port))
 	}}

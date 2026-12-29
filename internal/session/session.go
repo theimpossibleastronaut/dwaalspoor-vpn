@@ -83,7 +83,7 @@ type Endpoint struct {
 	bySID  map[uint64]*Session
 	peers  map[ident.Hash]*Session
 	open   map[ident.Hash]*opening
-	seen   map[[32]byte]*answered
+	seen   map[[32]byte]*answered   // by the part of a message that the work is for
 	left   map[ident.Hash]time.Time // goodbyes of the last minute
 	asm    Assembler
 	accept *limit.Bucket // new sessions
@@ -110,8 +110,13 @@ type queued struct {
 	kind byte
 	data []byte
 }
+
+// answered is one header of a handshake that we saw.
 type answered struct {
 	at   time.Time
+	open sync.Once
+	ss1  []byte // what opens the part behind the header
+	used bool   // the real one came
 	resp []byte
 	to   *Session
 }
@@ -195,6 +200,9 @@ func (ep *Endpoint) Sessions() []*Session {
 
 // OnPacket receives every packet from our inbound tunnels.
 func (ep *Endpoint) OnPacket(b []byte) {
+	if len(b) != tunnel.PacketSize {
+		return
+	}
 	switch b[0] {
 	case packetData:
 		ep.mu.Lock()
@@ -349,15 +357,30 @@ func (ep *Endpoint) handshake(to ident.Hash, o *opening) {
 	}
 }
 
-// install makes s the current session for its destination. ep.mu is held.
+// install adds a session, and makes it the current one for its destination. But
+// when they called us, it first has to prove itself: a recording of an old handshake
+// looks the same as a new one, and nobody is at the other end of it. See receive.
+// ep.mu is held.
 func (ep *Endpoint) install(s *Session) {
-	ep.bySID[s.recvSID] = s
-	if old := ep.peers[s.Remote]; old != nil {
-		old.mu.Lock()
-		s.held, old.held = old.held, nil // goes out when the other side uses this session
-		old.mu.Unlock()
+	if ep.bySID[s.recvSID] = s; s.Initiator {
+		ep.current(s)
 	}
+}
+
+// current makes s the session that we send in. ep.mu is held.
+func (ep *Endpoint) current(s *Session) {
+	old := ep.peers[s.Remote]
 	ep.peers[s.Remote] = s
+	if old == nil || old == s {
+		return
+	}
+	old.mu.Lock()
+	held := old.held
+	old.held = nil
+	old.mu.Unlock()
+	s.mu.Lock()
+	s.held = append(held, s.held...) // goes out when the other side uses this session
+	s.mu.Unlock()
 }
 
 func (ep *Endpoint) connect(ctx context.Context, to ident.Hash, o *opening) (*Session, error) {
@@ -410,12 +433,13 @@ func (ep *Endpoint) connect(ctx context.Context, to ident.Hash, o *opening) (*Se
 	o.sid = sid
 	ep.mu.Unlock()
 	var last *tunnel.Tunnel
+	var door wire.Lease
 	tries := 5
 	if restarted { // many short attempts: the new entrances can be there any moment
 		tries = 12
 	}
 	for try := range tries {
-		if try > 0 && (restarted || try%2 == 0) { // maybe the entrances moved
+		if restarted && try > 0 || try%2 == 1 { // maybe the entrances moved
 			if l, err := ep.Resolve(ctx, to, true); err == nil {
 				ls = l
 			}
@@ -431,12 +455,12 @@ func (ep *Endpoint) connect(ctx context.Context, to ident.Hash, o *opening) (*Se
 		}
 		// The second attempt uses two different paths at once.
 		for range min(try+1, 2) {
-			l, ok := ep.pickLease(ls.Leases, wire.Lease{})
+			l, ok := ep.pickLease(ls.Leases, door)
 			out := ep.Pool.Outbound(last, l.Addr)
 			if out == nil || !ok {
 				continue
 			}
-			last = out
+			last, door = out, l
 			for _, f := range frags {
 				out.Send(l.Gateway, l.Addr, l.Tunnel, f)
 			}
@@ -541,37 +565,53 @@ func (ep *Endpoint) handleInit(m []byte) {
 		ep.Refused.Add(1)
 		return
 	}
-	th := sha256.Sum256(m)
+	// The work is for the header only, and whoever passes the message on can put
+	// something else behind it. So one solution buys the expensive part once, but it is
+	// only used up by the message that opens: only the sender can make that one. He can
+	// also solve the puzzle again for the same message. That is another handshake, paid
+	// for with its own work, and does not get in the way of the real one.
+	th, once := sha256.Sum256(m), sha256.Sum256(m[1:9+hl])
 	ep.mu.Lock()
-	if a := ep.seen[th]; a != nil { // a retry: our answer got lost, send the same one again
+	a := ep.seen[once]
+	if a != nil && a.used { // a retry: our answer got lost, send the same one again
 		to, resp, at := a.to, a.resp, a.at
 		ep.mu.Unlock()
-		if to != nil && now.Sub(at) < 3*time.Minute {
-			to.sendMessage(resp)
+		if to != nil && !to.heard.Load() && now.Sub(at) < 3*time.Minute {
+			to.sendAgain(resp)
 		}
 		return
 	}
-	if ok := bits >= ep.need || ep.cheap.Allow(1); !ok || len(ep.seen) > 100000 || !ep.accept.Allow(1) {
-		if ok { // those with little work are not a reason to ask for even more
-			ep.busy++
+	if a == nil {
+		if ok := bits >= ep.need || ep.cheap.Allow(1); !ok || len(ep.seen) > 100000 || !ep.accept.Allow(1) {
+			if ok { // those with little work are not a reason to ask for even more
+				ep.busy++
+			}
+			ep.mu.Unlock()
+			ep.Refused.Add(1)
+			return
 		}
-		ep.mu.Unlock()
-		ep.Refused.Add(1)
-		return
+		a = &answered{at: now}
+		ep.seen[once] = a
 	}
-	a := &answered{at: now}
-	ep.seen[th] = a
 	ep.mu.Unlock()
 
 	r := &wire.Reader{B: hdr[4:]}
 	remoteSID, eph, ct := r.U64(), r.Raw(cryptox.KEMPublicSize), r.Raw(cryptox.KEMCipherSize)
-	ss1, err := ep.Keys.KEM.Decapsulate(ct)
-	if err != nil {
+	a.open.Do(func() { a.ss1, _ = ep.Keys.KEM.Decapsulate(ct) })
+	ss1 := a.ss1
+	if ss1 == nil {
 		return
 	}
 	var zero [12]byte
 	id, err := cryptox.NewAEAD(cryptox.Derive(ss1, "session-init", ep.Keys.Hash[:], 32)).Open(nil, zero[:], box, hdr)
 	if err != nil {
+		return
+	}
+	ep.mu.Lock()
+	again := a.used // the same message came over two paths
+	a.used = true
+	ep.mu.Unlock()
+	if again {
 		return
 	}
 	r = &wire.Reader{B: id}
@@ -703,6 +743,15 @@ func (s *Session) move(now time.Time) (*tunnel.Tunnel, wire.Lease, bool) {
 	return out, l, true
 }
 
+// sendAgain takes another path: the one before can be broken without us knowing, and
+// then the message would never arrive.
+func (s *Session) sendAgain(m []byte) {
+	s.mu.Lock()
+	s.move(time.Now())
+	s.mu.Unlock()
+	s.sendMessage(m)
+}
+
 func (s *Session) sendMessage(m []byte) {
 	frags, err := Fragments(m)
 	if err != nil {
@@ -796,6 +845,11 @@ func (s *Session) receive(b []byte) {
 		s.repeat("is back")
 	}
 	if !s.Initiator && s.heard.CompareAndSwap(false, true) { // the other side has this session now
+		s.ep.mu.Lock()
+		if cur := s.ep.peers[s.Remote]; s.ep.bySID[s.recvSID] == s && (cur == nil || cur.created.Before(s.created)) {
+			s.ep.current(s)
+		}
+		s.ep.mu.Unlock()
 		s.repeat("has a new session")
 	}
 	d := p[3 : 3+l]
@@ -979,19 +1033,13 @@ func (ep *Endpoint) tick() {
 		current := ep.peers[s.Remote] == s
 		ep.mu.Unlock()
 		idle := now.Sub(time.Unix(0, s.lastData.Load()))
-		if idle > idleTimeout || !current && idle > 2*time.Minute {
+		// Whoever calls us says something within a second.
+		quiet := !s.Initiator && !s.heard.Load() && now.Sub(s.created) > 45*time.Second
+		if idle > idleTimeout || !current && idle > 2*time.Minute || quiet {
 			ep.remove(s)
 			continue
 		}
 		if !current {
-			continue
-		}
-		if !s.Initiator && !s.heard.Load() {
-			// Whoever calls us says something within a second. This one did not, so
-			// do not send anything after it: nobody is there, or nobody wants to be.
-			if now.Sub(s.created) > 45*time.Second {
-				ep.remove(s)
-			}
 			continue
 		}
 		if s.Initiator && now.Sub(s.created) > rekeyAfter {
@@ -1101,7 +1149,15 @@ func (ep *Endpoint) crowd() {
 			l = append(l, s)
 		}
 	}
-	slices.SortFunc(l, func(a, b *Session) int { return cmp.Compare(a.lastRecv.Load(), b.lastRecv.Load()) })
+	real := func(s *Session) int { // first those that only knocked: filling the table with them must not push out a real one
+		if s.heard.Load() {
+			return 1
+		}
+		return 0
+	}
+	slices.SortFunc(l, func(a, b *Session) int {
+		return cmp.Or(cmp.Compare(real(a), real(b)), cmp.Compare(a.lastRecv.Load(), b.lastRecv.Load()))
+	})
 	for _, s := range l[:min(n+maxSessions/8, len(l))] {
 		delete(ep.bySID, s.recvSID)
 		if ep.peers[s.Remote] == s {

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"dwaalspoor-vpn/internal/session"
@@ -54,8 +55,22 @@ func (i *Interface) Close() error {
 	return i.Device.Close()
 }
 
+// tool finds a program of the system itself, or "". We are root, so the PATH of
+// whoever started us does not decide which program that is.
+func tool(name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	for _, d := range []string{"/usr/sbin/", "/usr/bin/", "/sbin/", "/bin/", "/run/current-system/sw/bin/"} {
+		if _, err := os.Stat(d + name); err == nil {
+			return d + name
+		}
+	}
+	return ""
+}
+
 func run(name string, args ...string) error {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	out, err := exec.Command(tool(name), args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
@@ -105,7 +120,11 @@ func takeResolvConf(server netip.Addr) ([]netip.AddrPort, error) {
 			keep += l
 		}
 	}
-	return up, os.WriteFile(resolvConf, []byte(resolvMark+"nameserver "+server.String()+"\n"+keep), 0o644)
+	err = os.WriteFile(resolvConf, []byte(resolvMark+"nameserver "+server.String()+"\n"+keep), 0o644)
+	if err == nil {
+		err = os.Chmod(resolvConf, 0o644) // every program reads this, also when our umask is strict
+	}
+	return up, err
 }
 
 func restoreResolvConf() {

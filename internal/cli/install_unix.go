@@ -10,25 +10,68 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"dwaalspoor-vpn/internal/control"
 )
 
+// secureDir makes the data directory, for the owner only. Root does not work in a
+// directory of somebody else: that user could put links in it, and root would
+// write to wherever they point.
 func secureDir(d string) error {
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return err
 	}
-	if i, err := os.Stat(d); err == nil && i.Mode().Perm()&0o027 != 0 {
+	i, err := os.Stat(d)
+	if err != nil {
+		return err
+	}
+	if s, ok := i.Sys().(*syscall.Stat_t); ok && os.Geteuid() == 0 && int(s.Uid) != 0 && int(s.Uid) != person() {
+		return errors.New(T("msg.foreigndir", d))
+	}
+	if i.Mode().Perm()&0o027 != 0 {
 		return os.Chmod(d, 0o700)
 	}
 	return nil
 }
 
+// safeToRun refuses to install a service that somebody else can replace: the
+// system runs it as root, at every start.
+func safeToRun(exe string) error {
+	for _, p := range []string{exe, dir} {
+		if !plainPath.MatchString(p) { // it goes into a script, and into a file of systemd
+			return errors.New(T("msg.badpath", p))
+		}
+	}
+	for p := exe; ; p = filepath.Dir(p) {
+		i, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		s, ok := i.Sys().(*syscall.Stat_t)
+		group := i.Mode().Perm()&0o020 != 0 && ok && s.Gid != 0
+		if g, err := user.LookupGroup("staff"); group && err == nil && runtime.GOOS == "linux" && g.Gid == strconv.Itoa(int(s.Gid)) {
+			group = false // Debian gives /usr/local to this group, for administrators
+		}
+		if ok && s.Uid != 0 || i.Mode().Perm()&0o002 != 0 || group {
+			return errors.New(T("msg.unsafe", p, "/usr/local/bin"))
+		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
+}
+
+var plainPath = regexp.MustCompile(`^/[A-Za-z0-9/._+@-]*$`)
+
 // shareWithGroup lets members of the group "dwaalspoor" use the CLI and GUI of
-// a system service without sudo. The keys and the database stay root only.
+// a system service without sudo. They can do everything that the owner can. That
+// includes a backup, with all keys in it: the files are root only, but that does
+// not protect them against this group.
 func shareWithGroup(d string) {
 	g, err := user.LookupGroup("dwaalspoor")
 	if err != nil || os.Geteuid() != 0 {

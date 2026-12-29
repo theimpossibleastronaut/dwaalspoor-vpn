@@ -22,6 +22,7 @@ import (
 	"dwaalspoor-vpn/internal/osnet"
 	"dwaalspoor-vpn/internal/reputation"
 	"dwaalspoor-vpn/internal/store"
+	"dwaalspoor-vpn/internal/tunnel"
 	"dwaalspoor-vpn/internal/wire"
 )
 
@@ -67,10 +68,32 @@ func (n *Node) loops() {
 			n.St.AddLogs(q)
 		}
 	})
+	var clock calendar
 	n.every(5*time.Minute, func() {
 		n.St.Prune(n.Cfg.Storage.Days, n.Cfg.Storage.Rows)
-		n.St.PruneAudit(n.Cfg.Storage.Audit)
+		if clock.steady(time.Now(), time.Since(n.started)) {
+			n.St.PruneAudit(n.Cfg.Storage.Audit)
+		}
 	})
+}
+
+// calendar tells whether the date can be trusted. Many computers take it from the
+// network without any proof. One wrong answer must not make every row of the audit
+// log look too old.
+type calendar struct {
+	last      time.Time
+	up, since time.Duration
+}
+
+// steady is true when the date did not jump for an hour. It is asked all the time.
+// up is how long we run, and does not follow the date.
+func (c *calendar) steady(now time.Time, up time.Duration) bool {
+	now = now.Round(0)
+	if jump := now.Sub(c.last) - (up - c.up); c.last.IsZero() || jump.Abs() > 5*time.Minute {
+		c.since = up
+	}
+	c.last, c.up = now, up
+	return up-c.since >= time.Hour
 }
 
 // ParseSeed reads "host:port#hash". The hash is mandatory: without it anyone
@@ -198,10 +221,17 @@ func (n *Node) discover() {
 		if n.Cfg.Participate.Enabled {
 			want = 4
 		}
+		// Only networks where we met a router count, see netdb.Census. So visit some
+		// more after the start, until there are enough of them for a tunnel.
+		var few *tunnel.TooFewError
+		narrow := errors.As(n.TM.Enough(), &few) && few.Networks
+		if narrow {
+			want = max(want, relays+few.Need-few.Have)
+		}
 		ctx, cancel := context.WithTimeout(n.ctx, 15*time.Second)
 		if relays < want {
 			free := func(e *netdb.Entry) bool {
-				return e.Info.Has(wire.CapReachable) && n.canDial(e.Info) && n.Link.Peer(e.Info.Hash()) == nil
+				return e.Info.Has(wire.CapReachable) && n.canDial(e.Info) && n.Link.Peer(e.Info.Hash()) == nil && !(narrow && e.Met())
 			}
 			try := n.DB.Random(3*(want-relays), free)
 			if first { // our tunnels start at these, so find out now whether they are there
@@ -243,7 +273,7 @@ func (n *Node) discover() {
 							break
 						}
 						if i, err := wire.DecodeRouterInfo(raw); err == nil {
-							n.DB.AddRouter(i, false)
+							n.DB.AddRouter(i, netip.Addr{})
 						} else if !errors.Is(err, wire.ErrNewer) {
 							n.forged.Add(1)
 							n.DB.Rep(p.Hash).Punish("forged router record")
@@ -254,9 +284,9 @@ func (n *Node) discover() {
 		}
 		cancel()
 		switch l := n.DB.Len(); {
-		case l < 12 && time.Since(n.started) < time.Minute:
+		case (l < 12 || narrow) && time.Since(n.started) < time.Minute:
 			wait = 700 * time.Millisecond
-		case l < 12:
+		case l < 12 || narrow:
 			wait = 5 * time.Second
 		case l < 100:
 			wait = 20 * time.Second
@@ -321,29 +351,29 @@ func (n *Node) reachability() {
 		}
 		good := false
 		rand.Shuffle(len(peers), func(i, j int) { peers[i], peers[j] = peers[j], peers[i] })
-		done := map[bool]bool{} // one check per address family
+		var seen sightings
 		for _, p := range peers {
-			v4 := p.Seen.Addr().Is4()
-			if done[v4] || !p.Alive() {
+			at, from := p.Seen.Addr(), link.Range(p.Remote.Addr())
+			if !p.Alive() || !seen.wants(at.Is4(), from) {
 				continue
 			}
 			for q := range ports {
 				ctx, cancel := context.WithTimeout(n.ctx, 10*time.Second)
 				ok, err := n.Link.CheckReachable(ctx, p, q)
 				cancel()
-				if err != nil {
-					continue
+				if err == nil {
+					seen.add(at.Is4(), from, netip.AddrPortFrom(at, q), ok)
 				}
-				done[v4] = true
-				a := netip.AddrPortFrom(p.Seen.Addr(), q)
-				n.mu.Lock()
-				if ok && n.Link.Dialable(a) {
-					n.confirmed[a] = time.Now()
-					good = true
-				}
-				n.mu.Unlock()
 			}
 		}
+		n.mu.Lock()
+		for _, a := range seen.agreed() {
+			if n.Link.Dialable(a) {
+				n.confirmed[a] = time.Now()
+				good = true
+			}
+		}
+		n.mu.Unlock()
 		changed := false
 		n.mu.Lock()
 		for a, t := range n.confirmed {
@@ -402,6 +432,47 @@ func (n *Node) reachability() {
 			wait = 2 * time.Minute
 		}
 	}
+}
+
+// sightings is what our neighbours say about our address. One of them can lie: it
+// tells which address it sees, and also whether that can be reached. Then we would
+// publish an address of somebody else, and nobody finds us. So neighbours in two
+// networks have to say the same, unless we have none in a second network.
+type sightings struct {
+	asked map[bool]map[string]bool // per address family, the networks that answered
+	yes   map[netip.AddrPort]map[string]bool
+}
+
+// wants tells whether an answer from this network still helps.
+func (s *sightings) wants(v4 bool, from string) bool {
+	for a, l := range s.yes {
+		if a.Addr().Is4() == v4 && len(l) > 1 {
+			return false
+		}
+	}
+	return !s.asked[v4][from] && len(s.asked[v4]) < 5
+}
+
+func (s *sightings) add(v4 bool, from string, a netip.AddrPort, ok bool) {
+	if s.asked == nil {
+		s.asked, s.yes = map[bool]map[string]bool{true: {}, false: {}}, map[netip.AddrPort]map[string]bool{}
+	}
+	s.asked[v4][from] = true
+	if ok {
+		if s.yes[a] == nil {
+			s.yes[a] = map[string]bool{}
+		}
+		s.yes[a][from] = true
+	}
+}
+
+func (s *sightings) agreed() (out []netip.AddrPort) {
+	for a, l := range s.yes {
+		if len(l) > 1 || len(s.asked[a.Addr().Is4()]) == 1 {
+			out = append(out, a)
+		}
+	}
+	return
 }
 
 func (n *Node) hasPublicAddress() bool {

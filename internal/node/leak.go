@@ -14,7 +14,6 @@ import (
 
 	"dwaalspoor-vpn/internal/cryptox"
 	"dwaalspoor-vpn/internal/link"
-	"dwaalspoor-vpn/internal/netdb"
 	"dwaalspoor-vpn/internal/osnet"
 	"dwaalspoor-vpn/internal/vnet"
 	"dwaalspoor-vpn/internal/wire"
@@ -208,7 +207,7 @@ func (n *Node) Exits() []Exit {
 	for _, e := range n.DB.Entries() {
 		p := e.Rep.Parts(now)
 		if x := e.Info.ExitDest; e.Info.Has(wire.CapExit) && !x.IsZero() && !p.Banned && (n.exitK == nil || x != n.exitK.Hash) {
-			out = append(out, Exit{Hash: x.String(), Score: p.Score, Network: netdb.RangeOf(e.Info), Version: e.Info.Version, Current: x == use})
+			out = append(out, Exit{Hash: x.String(), Score: p.Score, Network: e.Range(), Version: e.Info.Version, Current: x == use})
 		}
 	}
 	slices.SortFunc(out, func(a, b Exit) int { return cmp.Compare(b.Score, a.Score) })

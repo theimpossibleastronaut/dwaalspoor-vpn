@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"dwaalspoor-vpn/internal/cryptox"
 	"dwaalspoor-vpn/internal/ident"
+	"dwaalspoor-vpn/internal/link"
 )
 
 func IsOverlayName(s string) bool {
@@ -89,10 +91,14 @@ func (n *Net) answer(q []byte, tcp bool) []byte {
 		out, _ := b.Finish()
 		return out
 	}
+	if isOverlayPTR(name) { // the address of a destination says who it is: that stays here
+		return reply(dnsmessage.RCodeNameError, netip.Addr{})
+	}
 	if !IsOverlayName(name) {
 		if n.o.Cfg.VPN.Mode != "full" {
 			if up := n.SystemDNS.Load(); up != nil { // we replaced the system resolver: pass it on
-				if r := n.systemDNS(q, *up, tcp); r != nil {
+				r := n.systemDNS(q, *up, tcp)
+				if r != nil && !pointsTo(r, func(a netip.Addr) bool { return !outside(a) }) {
 					return r
 				}
 				return reply(dnsmessage.RCodeServerFailure, netip.Addr{})
@@ -100,7 +106,9 @@ func (n *Net) answer(q []byte, tcp bool) []byte {
 			return reply(dnsmessage.RCodeRefused, netip.Addr{})
 		}
 		r, err := n.forwardDNS(n.ctx, q, tcp)
-		if err != nil {
+		if err == errInside {
+			return reply(dnsmessage.RCodeNameError, netip.Addr{})
+		} else if err != nil {
 			return reply(dnsmessage.RCodeServerFailure, netip.Addr{})
 		}
 		return r
@@ -120,10 +128,14 @@ func (n *Net) answer(q []byte, tcp bool) []byte {
 	a := n.learn(d)
 	switch loop := n.loop.Load() != nil; qu.Type {
 	case dnsmessage.TypeA:
+		var ok bool
 		if loop {
-			a = n.openLoop(d)
+			a, ok = n.openLoop(d)
 		} else {
-			a = n.alias4(d)
+			a, ok = n.alias4(d)
+		}
+		if !ok {
+			return reply(dnsmessage.RCodeServerFailure, netip.Addr{})
 		}
 	case dnsmessage.TypeAAAA:
 		if loop || n.NoIPv6.Load() {
@@ -169,13 +181,91 @@ func (n *Net) systemDNS(q []byte, servers []netip.AddrPort, tcp bool) []byte {
 	return nil
 }
 
+// overlayPTR are the ends of the names that a program asks for when it wants to
+// know who has an address of ours.
+var overlayPTR = []string{".a.5.d.f.ip6.arpa.", ".18.198.in-addr.arpa.", ".19.198.in-addr.arpa.", ".18.127.in-addr.arpa.", ".19.127.in-addr.arpa."}
+
+func isOverlayPTR(name string) bool {
+	name = "." + strings.ToLower(name)
+	return slices.ContainsFunc(overlayPTR, func(s string) bool { return strings.HasSuffix(name, s) })
+}
+
+// pointsTo tells whether an answer has an address that is bad, or cannot be read.
+func pointsTo(r []byte, bad func(netip.Addr) bool) bool {
+	var p dnsmessage.Parser
+	if _, err := p.Start(r); err != nil || p.SkipAllQuestions() != nil {
+		return true
+	}
+	for {
+		h, err := p.AnswerHeader()
+		if err == dnsmessage.ErrSectionDone {
+			return false
+		} else if err != nil {
+			return true
+		}
+		var l []netip.Addr
+		switch h.Type {
+		case dnsmessage.TypeA:
+			var x dnsmessage.AResource
+			x, err = p.AResource()
+			l = append(l, netip.AddrFrom4(x.A))
+		case dnsmessage.TypeAAAA:
+			var x dnsmessage.AAAAResource
+			x, err = p.AAAAResource()
+			l = append(l, netip.AddrFrom16(x.AAAA))
+		case dnsmessage.TypeHTTPS:
+			var x dnsmessage.HTTPSResource
+			x, err = p.HTTPSResource()
+			l = hints(&x.SVCBResource)
+		case dnsmessage.TypeSVCB:
+			var x dnsmessage.SVCBResource
+			x, err = p.SVCBResource()
+			l = hints(&x)
+		default:
+			err = p.SkipAnswer()
+		}
+		if err != nil || slices.ContainsFunc(l, func(a netip.Addr) bool { return !a.IsValid() || bad(a.Unmap()) }) {
+			return true
+		}
+	}
+}
+
+// hints are the addresses in a record about a web site. Browsers use those too. One
+// of the wrong length gives an address that is not valid.
+func hints(r *dnsmessage.SVCBResource) (out []netip.Addr) {
+	for k, size := range map[dnsmessage.SVCParamKey]int{dnsmessage.SVCParamIPv4Hint: 4, dnsmessage.SVCParamIPv6Hint: 16} {
+		v, _ := r.GetParam(k)
+		for b := range slices.Chunk(v, size) {
+			a, _ := netip.AddrFromSlice(b)
+			out = append(out, a)
+		}
+	}
+	return
+}
+
+var errInside = errors.New("dns: a name on the internet with an address that is not on the internet")
+
 // forwardDNS asks the upstream server through the exit. A question for a
 // clearnet name never leaves through the normal connection.
+//
+// The answer must be about the internet. Otherwise a web site could give its own
+// name the address of your printer or of a hidden service, and your browser would
+// let the scripts of that site talk to it. A resolver in a network of your own may
+// know private addresses.
 func (n *Net) forwardDNS(ctx context.Context, q []byte, tcp bool) ([]byte, error) {
 	up, err := netip.ParseAddrPort(n.o.Cfg.VPN.DNSUp)
 	if err != nil {
 		return nil, err
 	}
+	r, err := n.askUpstream(ctx, up, q, tcp)
+	strict := link.Public(up.Addr()) && !n.o.Cfg.Dev.AllowPrivate
+	if err == nil && pointsTo(r, func(a netip.Addr) bool { return !outside(a) || strict && !link.Public(a) }) {
+		return nil, errInside
+	}
+	return r, err
+}
+
+func (n *Net) askUpstream(ctx context.Context, up netip.AddrPort, q []byte, tcp bool) ([]byte, error) {
 	if tcp {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()

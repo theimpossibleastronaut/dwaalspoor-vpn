@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 func sum(b []byte, s uint32) uint16 {
@@ -84,6 +85,69 @@ func TestFirewall(t *testing.T) {
 	x, _ := parse(other)
 	if _, ok := c.incoming(&x, other); ok {
 		t.Fatal("answer to another port accepted")
+	}
+}
+
+// A connection that is over, or an error message, does not keep the door open.
+func TestFirewallCloses(t *testing.T) {
+	c := conntrack{m: map[flow]*state{}}
+	me, he := netip.MustParseAddr("fd5a::1"), netip.MustParseAddr("fd5a::2")
+	out := info{src: me, dst: he, proto: protoTCP, sport: 1000, dport: 80, flags: 2}
+	in := info{src: he, dst: me, proto: protoTCP, sport: 80, dport: 1000, flags: 16}
+	later := func(d int64) {
+		for _, s := range c.m {
+			s.last -= d
+		}
+	}
+	c.outgoing(&out, fromTUN)
+	later(3600)
+	if _, ok := c.incoming(&in, nil); !ok {
+		t.Fatal("a quiet connection is closed")
+	}
+	fin := in
+	fin.flags = 17
+	c.incoming(&fin, nil)
+	later(3600)
+	if _, ok := c.incoming(&in, nil); !ok {
+		t.Fatal("half closed is not closed")
+	}
+	end := out
+	end.flags = 17
+	c.outgoing(&end, fromTUN)
+	if _, ok := c.incoming(&in, nil); !ok {
+		t.Fatal("no time for the last packets")
+	}
+	later(100)
+	if _, ok := c.incoming(&in, nil); ok {
+		t.Fatal("a closed connection still lets packets in")
+	}
+	if !c.outgoing(&out, fromLocal) {
+		t.Fatal("the port cannot be used again")
+	}
+	if o, ok := c.incoming(&in, nil); !ok || o != fromLocal {
+		t.Fatal("the new connection does not work")
+	}
+
+	quoted := make([]byte, 48+48) // IPv6 and ICMP headers, and the start of our own packet
+	b := quoted[48:]
+	b[0], b[6] = 6<<4, protoTCP
+	copy(b[8:], me.AsSlice())
+	copy(b[24:], he.AsSlice())
+	binary.BigEndian.PutUint16(b[40:], 1000)
+	binary.BigEndian.PutUint16(b[42:], 80)
+	e := info{src: he, dst: me, proto: protoICMP6, icmp: 1, hl: 40}
+	later(1000)
+	if _, ok := c.incoming(&e, quoted); !ok {
+		t.Fatal("an honest error is refused")
+	}
+	for _, s := range c.m {
+		if time.Now().Unix()-s.last < 900 {
+			t.Fatal("an error keeps the connection alive")
+		}
+	}
+	e.src = netip.MustParseAddr("fd5a::3")
+	if _, ok := c.incoming(&e, quoted); ok {
+		t.Fatal("an error from somebody else")
 	}
 }
 

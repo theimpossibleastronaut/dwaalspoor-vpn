@@ -39,6 +39,8 @@ dwaalspoor-vpn token revoke research
 
 A token can never do more than `mcp.scopes` allows. Tools without a scope are invisible to the agent.
 
+`dwaalspoor-vpn mcp` uses a token of its own, with the name `default`. If you revoke it, it stays away, also after a restart. `dwaalspoor-vpn token create default` brings it back.
+
 **Coming from version 0.2?** An update never gives an agent more rights unasked. Your old `mcp.scopes` stays. Switch `manage` on yourself with the first line above.
 
 ## The audit log
@@ -49,12 +51,12 @@ dwaalspoor-vpn audit --agents     # only agents
 dwaalspoor-vpn audit undo 12      # put back what action 12 changed
 ```
 
-In the GUI it is under *Logs*. Every line says who, what, the old and the new value, and how it ended. Your own changes are in it too, and so is what an agent tried but was not allowed to do.
+In the GUI it is under *Logs*. Every line says who, what, the old and the new value, and how it ended. Your own changes and logins to the GUI are in it too, and so is what an agent tried but was not allowed to do.
 
 - **The line is there before the action starts.** If it cannot be written, the action does not happen.
 - **An agent cannot touch it.** It may read, but not erase, nor set how long the log is kept (`storage.audit_days`, one year by default).
 - **The lines are chained.** Every line contains a hash of the previous one. If one disappears or changes, the node notices and reports it on the dashboard.
-- **There is a limit:** 30 actions in a row, then one per five seconds. So nobody can bury one line under a thousand others.
+- **There is a limit:** 30 actions in a row, then one per five seconds. So nobody can bury one line under a thousand others. Every token has its own limit.
 
 This does not prove everything. Whoever is administrator on your computer and has the key of the database can rewrite the whole log. Nothing on that same computer can prevent that.
 
@@ -64,6 +66,9 @@ A model can be talked into things, for example by text on a web page. That is wh
 
 - See, make or change keys, tokens, backups and secrets such as `network.psk`.
 - Change its own rights: everything under `mcp`, `control` and `dev` is yours.
+- Make you less anonymous with a setting. Locked are everything under `network`, the number of hops, `tunnels.allow_same_network`, `vpn.dns_upstream`, `vpn.kill_switch` and `node.redact_logs`.
+- Let others use your connection or your home network: `exit.enabled`, `exit.allow`, `exit.hops`, `lan.share`, `lan.allow` and `gateway.trusted`.
+- See with `status` which router is yours. Together with your address that would tell who you are.
 - Expose the control port or the proxy as a service, not even through another name for your computer.
 - Leave `.dwaalspoor` with `fetch`, not even after a redirect. The content comes back as `untrusted_content`.
 - Leave your node unreachable with a wrong setting: if it does not start, it puts the old settings back.

@@ -53,7 +53,7 @@ func TestAttacks(t *testing.T) {
 	for cheap.PowNonce = 0; cryptox.CheckIdentity(fake.Hash[:], cheap.PowNonce, 1); cheap.PowNonce++ {
 	}
 	cheap.Sign(fake)
-	if a.DB.AddRouter(cheap, true) == nil {
+	if a.DB.AddRouter(cheap, netip.MustParseAddr("192.0.2.1")) == nil {
 		t.Fatal("router without proof of work accepted")
 	}
 

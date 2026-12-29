@@ -135,11 +135,11 @@ func TestBackup(t *testing.T) {
 	// The power fails after the database changed and before the file did.
 	Undo(st2)
 	tmp := filepath.Join(dir2, "config.toml.tmp")
-	os.Mkdir(tmp, 0o700)
+	os.MkdirAll(filepath.Join(tmp, "x"), 0o700)
 	if _, err := Apply(st2, dir2, "x"); err == nil {
 		t.Fatal("the test does not interrupt")
 	}
-	os.Remove(tmp)
+	os.RemoveAll(tmp)
 	if v, _ := st2.Get("key-service"); !bytes.Equal(v, k2.Seed()) {
 		t.Fatal("the database was not first")
 	}
@@ -151,6 +151,35 @@ func TestBackup(t *testing.T) {
 	}
 	Undo(st2)
 	is("marty", k, false)
+}
+
+// An old backup does not give agents back what the owner took away since then.
+func TestCareful(t *testing.T) {
+	text := func(scopes string, dev bool) string {
+		c := config.Default()
+		c.Node.Hostname, c.Dev.AllowPrivate = "marty", dev
+		if err := c.Set("mcp.scopes", scopes); err != nil {
+			t.Fatal(err)
+		}
+		b, err := c.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	old, dir := text("status,manage", true), t.TempDir()
+	if s, err := careful(old, dir); s != old || err != nil {
+		t.Fatal("a new computer gets what was in the backup", err)
+	}
+	os.WriteFile(filepath.Join(dir, "config.toml"), []byte(text("status,fetch", false)), 0o600)
+	s, err := careful(old, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse([]byte(s))
+	if err != nil || c.Text("mcp.scopes") != "status" || c.Dev.AllowPrivate || c.Node.Hostname != "marty" {
+		t.Fatal(c.Text("mcp.scopes"), c.Dev.AllowPrivate, err)
+	}
 }
 
 func TestStrangeContent(t *testing.T) {

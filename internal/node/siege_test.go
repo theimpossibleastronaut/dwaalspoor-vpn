@@ -108,7 +108,7 @@ func TestSiegeTunnels(t *testing.T) {
 				for _, i := range rand.Perm(6)[:5] {
 					path = append(path, relays[i].info.Load())
 				}
-				if _, err := evil.TM.Build(ctx, rand.IntN(2) == 0, path, 14*time.Minute); err == nil {
+				if _, err := evil.TM.Build(ctx, nil, rand.IntN(2) == 0, path, 13*time.Minute); err == nil {
 					built.Add(1)
 				} else {
 					failed.Add(1)

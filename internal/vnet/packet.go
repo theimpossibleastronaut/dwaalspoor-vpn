@@ -29,7 +29,7 @@ type info struct {
 	sport, dport uint16
 	hl           int  // offset of the transport header
 	icmp         byte // type
-	first        bool // not a later fragment
+	flags        byte // of TCP
 }
 
 // parse reads the headers of one IP packet. ok is false for anything odd, and
@@ -79,6 +79,9 @@ func parse(b []byte) (i info, ok bool) {
 	}
 	if i.proto == protoTCP || i.proto == protoUDP {
 		i.sport, i.dport = binary.BigEndian.Uint16(t), binary.BigEndian.Uint16(t[2:])
+		if i.proto == protoTCP {
+			i.flags = t[13]
+		}
 	} else {
 		i.icmp = t[0]
 		id := binary.BigEndian.Uint16(t[4:])
@@ -107,7 +110,33 @@ const (
 
 type state struct {
 	o    origin
+	shut uint8 // who ended the TCP connection
 	last int64
+}
+
+const (
+	weEnded   = 1
+	theyEnded = 2
+)
+
+// follow sees a TCP connection end, so that the door does not stay open for hours.
+func (s *state) follow(i *info, side uint8) {
+	switch {
+	case i.proto != protoTCP:
+	case i.flags&4 != 0: // RST
+		s.shut = weEnded | theyEnded
+	case i.flags&1 != 0: // FIN
+		s.shut |= side
+	case i.flags&2 != 0 && side == weEnded: // SYN: the same ports again
+		s.shut = 0
+	}
+}
+
+func (s *state) life(proto uint8) int64 {
+	if s.shut == weEnded|theyEnded {
+		return 60
+	}
+	return lifetime(proto)
 }
 
 // conntrack is the firewall. The rule is simple: traffic comes in only when it
@@ -140,18 +169,19 @@ func (c *conntrack) outgoing(i *info, o origin) bool {
 	defer c.mu.Unlock()
 	if s := c.m[f]; s != nil {
 		if s.o != o {
-			if now-s.last < lifetime(i.proto) {
+			if now-s.last < s.life(i.proto) {
 				return false
 			}
 			s.o = o
 		}
 		s.last = now
+		s.follow(i, weEnded)
 		return true
 	}
 	if len(c.m) >= maxFlows {
 		return false
 	}
-	c.m[f] = &state{o, now}
+	c.m[f] = &state{o: o, last: now}
 	return true
 }
 
@@ -159,7 +189,7 @@ func (c *conntrack) incoming(i *info, pkt []byte) (origin, bool) {
 	f := flow{i.proto, i.dst, i.src, i.dport, i.sport}
 	if i.isICMPError() { // only when it is about something we sent ourselves
 		in, ok := parseQuoted(pkt[i.hl+8:])
-		if !ok || in.src != i.dst {
+		if !ok || in.src != i.dst || !outside(in.dst) && in.dst != i.src { // in the overlay there are no routers in between
 			return 0, false
 		}
 		f = flow{in.proto, in.src, in.dst, in.sport, in.dport}
@@ -170,10 +200,13 @@ func (c *conntrack) incoming(i *info, pkt []byte) (origin, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.m[f]
-	if s == nil || now-s.last > lifetime(f.proto) {
+	if s == nil || now-s.last > s.life(f.proto) {
 		return 0, false
 	}
-	s.last = now
+	if !i.isICMPError() { // an error does not keep it open
+		s.last = now
+		s.follow(i, theyEnded)
+	}
 	return s.o, true
 }
 
@@ -200,7 +233,7 @@ func (c *conntrack) sweep() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for f, s := range c.m {
-		if now-s.last > lifetime(f.proto) {
+		if now-s.last > s.life(f.proto) {
 			delete(c.m, f)
 		}
 	}

@@ -3,7 +3,6 @@ package vnet
 import (
 	"errors"
 	"net/netip"
-	"sync/atomic"
 	"testing"
 
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
@@ -28,7 +27,7 @@ func FuzzPacket(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	e := &exitNode{n: n, st: st, alias: map[aliasKey]netip.Addr{}, back: map[netip.Addr]*aliasRef{}, flows: map[netip.Addr]*atomic.Int64{}, live: map[*live]bool{}}
+	e := &exitNode{n: n, st: st, alias: map[aliasKey]netip.Addr{}, back: map[netip.Addr]*aliasRef{}, who: map[ident.Hash]*guest{}, live: map[*live]bool{}}
 	st.s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(st.s, 0, 4096, e.tcp).HandlePacket)
 	st.s.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(st.s, e.udp).HandlePacket)
 	go st.pump(f.Context(), func([]byte) {}) // there is no session to answer to

@@ -91,6 +91,19 @@ def leak(d='client', ns='cli'):
     try: return json.JSONDecoder().raw_decode(o[o.index('{'):])[0]
     except ValueError: return {'verdict': o}
 
+def networks():
+    """The rest runs with private addresses, and then a tunnel may stay in one network. In a real one it may not, and only
+    networks count where the node met somebody."""
+    print('--- a network with public addresses')
+    ip = lambda i: f'5.{10 + i}.0.1'
+    with NetNS('dw-inet') as x: [x.addr('add', index=1, address=ip(i), prefixlen=32) for i in range(6)]
+    public = lambda i, d, mode, *kv: node('inet', d, mode, f'listen.bind={ip(i)}', f'control.listen=127.0.0.1:{17650 + i}', 'dev.allow_private_networks=false', 'network.id=public', 'tunnels.inbound_hops=3', 'tunnels.outbound_hops=3', *kv)
+    public(0, 'public0', 'seed')
+    m = wait('first node', lambda: re.search(r':\d+#\w{52}', open(f'{LAB}/public0.log').read()))
+    for i in range(1, 6): public(i, f'public{i}', 'run', f'network.seeds={ip(0)}{m[0]}', *(['participate.enabled=false'] if i == 5 else []))
+    s = wait('a tunnel through three networks', lambda: (s := status('inet', 'public5'))['ready'] and s)
+    check('it met them all by itself', s['available_networks'] >= 3, s['available_networks'])
+
 def own_nodes(seed):
     hosts = subprocess.Popen(['nsenter', '--net=/var/run/netns/dw-nat', sys.executable, '-m', 'http.server', '8088', '--bind', '192.168.77.1', '-d', f'{LAB}/nas'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     procs['nas'] = hosts
@@ -148,7 +161,9 @@ def own_nodes(seed):
     print('      ' + in_ns('cli', 'client', 'lan', 'list').replace('\n', '\n      '))
     wait('the nas at home, on its own address', lambda: 'nas thuis' in get('http://192.168.77.1:8088/'), 90)
     check('and on another address', 'nas thuis' in get('http://10.44.7.1:8088/'))
-    check('the device behind the gateway too', 'nas thuis' in get('http://10.44.7.1:8088/', 'tv'))
+    check('the device behind the gateway does not, it is a guest', 'nas' not in get('http://10.44.7.1:8088/', 'tv', '-m 5'))
+    in_ns('cli', 'client', 'config', 'set', 'gateway.trusted', 'true'); again('cli', 'client')
+    wait('until the owner trusts it', lambda: 'nas thuis' in get('http://10.44.7.1:8088/', 'tv'), 90)
     check('a network that is not shared stays closed', 'nas' not in get('http://10.99.2.1:8090/', x='-m 5'))
     in_ns('inet', 'relay1', 'config', 'set', 'lan.reach', f'{home} 192.168.77.0/24'); again('inet', 'relay1')
     check('a stranger does not get into the home network', 'nas' not in get('http://192.168.77.1:8088/', 'inet', '--socks5-hostname 127.0.0.1:17999'))
@@ -196,8 +211,9 @@ while True:
     check('download of 30 MB through the interface', o[0] == '30000000', f'{float(o[-1]) * 8 / 1e6:.0f} Mbit/s' if len(o) == 2 else ' '.join(o))
     print('--- behind NAT, without port mapping')
     wait('home router uses introducers', lambda: status('lan', 'home')['reachable'] == 'introducers', 90)
-    # Tunnels live for ten minutes and choose their relays at random. Every trace makes a new one.
-    wait('others build tunnels through it', lambda: status('lan', 'home')['relayed_tunnels'] > 0 or not in_ns('inet', 'relay0', 'trace', 'marty.dwaalspoor'), 150)
+    # Tunnels live for ten minutes, so most are from before this router was known. A restart makes new ones.
+    for i in range(5): in_ns('inet', f'relay{i}', 'restart')
+    wait('others build tunnels through it', lambda: status('lan', 'home')['relayed_tunnels'] > 0, 60)
     # A visitor that does not relay is unknown to it, so only a hole lets it in.
     if len(sys.argv) > 2:
         o = sh('inet', f"PUNCH_SEED='10.50.0.1:{m[1]}{m[2]}' PUNCH_HOME={status('lan', 'home')['router']} {os.path.abspath(sys.argv[2])} -test.run TestPunch -test.v", 90)
@@ -270,6 +286,7 @@ print(sent, stopped)
     sh('cli', f'{BIN} --dir {LAB}/client cleanup')
     check('cleanup restores the connection', 'hallo' in sh('cli', 'curl -sS -m 5 http://45.45.45.45/'))
     check('cleanup restores resolv.conf', open(f'{LAB}/cli-resolv.conf').read() == 'nameserver 10.99.1.1\n')
+    networks()
 
 try:
     main()

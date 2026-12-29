@@ -6,7 +6,7 @@ Always start with `dwaalspoor-vpn status` and `dwaalspoor-vpn logs --level warn`
 |---|---|---|
 | `No other nodes, and no seed is set` | Your node knows nobody | `config set network.seeds 'host:4567#hash'` |
 | `Too few nodes: 3 available, at least 4 needed` | In such a small network anyone can guess who you are, so the node builds nothing | Start more nodes, on other computers. It continues by itself. To run anyway, use [`network.min_nodes`](installation.md#a-small-network). If a node fails, the rest notices after about half a minute |
-| `Enough nodes, but in only 1 different networks` | The other nodes are at the same provider or on one server, and then count as one | Wait for others, or accept a [small network](installation.md#a-small-network) |
+| `Enough nodes, but in only 1 different networks` | The other nodes are at the same provider or on one server, and then count as one. Only nodes that yours had contact with count | Wait for others, or accept a [small network](installation.md#a-small-network) |
 | `The reseed server … did not help` | It is the default one, and the public testnet is not active. Or it is unreachable, or belongs to another network | Use the reseed server of your own network. `dwaalspoor-vpn reseed check <host>` says what is wrong |
 | Only IPv4, and not a single seed answers | The seeds have only IPv6 | Use a network with IPv6, or ask the operator for a seed with IPv4 |
 | Ordinary `ping` gets no answer | Nothing comes in from outside that you do not open yourself | `dwaalspoor-vpn ping` |
@@ -18,6 +18,11 @@ Always start with `dwaalspoor-vpn status` and `dwaalspoor-vpn logs --level warn`
 | Browser searches for `marty.dwaalspoor` instead of opening it | The browser does not know the TLD | Type `http://` in front. Firefox: set `browser.fixup.domainsuffixwhitelist.dwaalspoor` to `true` |
 | `curl` works, the browser does not | The browser uses its own DNS (DNS over HTTPS) | Switch that off, or make an exception for `dwaalspoor` |
 | `.dwaalspoor` works for a moment and then stops | NetworkManager or `resolvd` overwrites `/etc/resolv.conf` | Use systemd-resolved, see [Installation](installation.md) |
+| `cannot prove that it is your node` | You updated the program and the old node is still running, or something else took the port of the node | Restart the service. If that does not help: `ss -ltnp` shows who listens on port 7657 |
+| `belongs to another user of this computer` | The data directory was made by somebody else, who could then read the keys | Look at what is in it and remove it. On Windows, when you made it yourself without administrator rights: run `install` once as administrator |
+| `can be changed by others than the administrator` | `install` found the program in a place where other users can replace it | Put it in `/usr/local/bin` or `C:\Program Files\dwaalspoor-vpn` and run `install` from there |
+| `it says that it is in another network` | A router announces an address in one network and connects from another. The node looks for it at the announced address | Do nothing. Is it your own node, with two internet connections? Then set `listen.bind` |
+| A name that used to work gives no address in `full` mode | It points to a private address. Websites could use that to reach your devices | Use the IP address |
 | No internet after a crash | The kill switch is doing its job | `sudo dwaalspoor-vpn cleanup` |
 | `mode full`, and no internet | There is no public exit in your network | `dwaalspoor-vpn mode` shows them. None? Use [your own node](exit.md#your-own-node-as-an-exit), or go back with `mode split` |
 | Leak test: there is a leak | Another VPN, or a rule that goes before ours | Switch the other VPN off. On Linux `ip rule` shows what has priority |

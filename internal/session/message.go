@@ -4,15 +4,16 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
 	"dwaalspoor-vpn/internal/tunnel"
 )
 
-// First byte of every packet in a tunnel. 3 is tunnel.PacketLoop.
+// First byte of every packet in a tunnel.
 const (
-	packetData     = 1
+	packetData     = tunnel.PacketData
 	packetFragment = 2
 )
 
@@ -43,11 +44,15 @@ func Fragments(msg []byte) ([][]byte, error) {
 	return out, nil
 }
 
-// Assembler joins fragments. Memory is bounded: when it is full, the oldest
-// unfinished message is dropped, so junk cannot block new messages for long.
+// Assembler joins fragments. Whether somebody did the work for a message shows
+// only when it is complete, so anyone can send loose fragments for free. When it
+// is full, the oldest unfinished message goes. A real message is complete within a
+// second, so junk only gets in its way when it fills all the room in that time.
 type Assembler struct {
-	mu sync.Mutex
-	m  map[uint64]*partial
+	mu    sync.Mutex
+	m     map[uint64]*partial
+	order []uint64 // oldest first, also with some that are finished
+	held  int      // fragments
 }
 type partial struct {
 	parts [][]byte
@@ -55,9 +60,15 @@ type partial struct {
 	at    time.Time
 }
 
-const maxPartials = 128
+const (
+	maxHeld     = 8192 // about 11 MB, or 86 Mbit/s of junk
+	maxPatience = 30 * time.Second
+)
 
 func (a *Assembler) Add(b []byte) []byte {
+	if len(b) != tunnel.PacketSize {
+		return nil
+	}
 	id, i, n, l := binary.BigEndian.Uint64(b[1:]), int(b[9]), int(b[10]), int(binary.BigEndian.Uint16(b[11:]))
 	if n == 0 || n > maxFrags || i >= n || l > fragData {
 		return nil
@@ -67,34 +78,40 @@ func (a *Assembler) Add(b []byte) []byte {
 	if a.m == nil {
 		a.m = map[uint64]*partial{}
 	}
+	for len(a.order) > 0 {
+		if p := a.m[a.order[0]]; p != nil && a.held < maxHeld && time.Since(p.at) < maxPatience {
+			break
+		}
+		a.drop(a.order[0])
+		a.order = a.order[1:]
+	}
+	if len(a.order) > 2*maxHeld {
+		a.order = slices.DeleteFunc(a.order, func(id uint64) bool { return a.m[id] == nil })
+	}
 	p := a.m[id]
 	if p == nil {
-		if len(a.m) >= maxPartials {
-			// Never compare with the current time: the clock of Windows stands
-			// still for milliseconds, and then nothing would be "older".
-			var old uint64
-			var t time.Time
-			for k, v := range a.m {
-				if t.IsZero() || v.at.Before(t) {
-					old, t = k, v.at
-				}
-			}
-			delete(a.m, old)
-		}
 		p = &partial{parts: make([][]byte, n), left: n, at: time.Now()}
-		a.m[id] = p
+		a.m[id], a.order = p, append(a.order, id)
 	}
 	if len(p.parts) != n || p.parts[i] != nil {
 		return nil
 	}
 	p.parts[i] = append([]byte{}, b[fragHeader:fragHeader+l]...)
+	a.held++
 	if p.left--; p.left > 0 {
 		return nil
 	}
-	delete(a.m, id)
+	a.drop(id)
 	var out []byte
 	for _, x := range p.parts {
 		out = append(out, x...)
 	}
 	return out
+}
+
+func (a *Assembler) drop(id uint64) {
+	if p := a.m[id]; p != nil {
+		a.held -= len(p.parts) - p.left
+		delete(a.m, id)
+	}
 }

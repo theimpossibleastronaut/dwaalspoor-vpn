@@ -67,16 +67,25 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write # only this job, and it runs no code from the project
+      id-token: write # to sign as this workflow, without a key that can be stolen
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
           path: release
+      - name: The files are what was built
+        working-directory: release
+        run: sha256sum --check --strict SHA256SUMS
+      # A public record that these files come from this workflow and this commit.
+      # Whoever can replace a release still cannot make one for other files.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release/SHA256SUMS
       - name: Publish
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          sha256sum --check --strict SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "dwaalspoor-vpn ${GITHUB_REF_NAME#v}" --generate-notes ./*

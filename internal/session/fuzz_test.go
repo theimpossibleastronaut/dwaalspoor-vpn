@@ -17,7 +17,7 @@ func FuzzFragments(f *testing.F) {
 	f.Fuzz(func(t *testing.T, h []byte) {
 		b := make([]byte, tunnel.PacketSize)
 		copy(b, h)
-		if m := a.Add(b); len(m) > maxFrags*fragData || len(a.m) > maxPartials {
+		if m := a.Add(b); len(m) > maxFrags*fragData || a.held > maxHeld || len(a.order) > 2*maxHeld {
 			t.Error("too much")
 		}
 	})

@@ -175,6 +175,8 @@ type Tunnel struct {
 	rtt             atomic.Int64
 	onPacket        func([]byte)
 	pool            *Pool
+	loopID          uint64 // for the packets that test it, see PacketData
+	loops           atomic.Uint64
 	checked         atomic.Int64
 	lastTest        time.Time
 	SentB, ReceiveB atomic.Uint64
@@ -235,6 +237,7 @@ type Manager struct {
 	builds *limit.Keyed[ident.Hash]
 	asks   *limit.Keyed[ident.Hash]
 	prices map[ident.Hash]price // what other relays want for a place
+	dare   challenge
 
 	relay    limit.Fair
 	enabled  atomic.Bool
@@ -685,12 +688,12 @@ func (m *Manager) cell(p *link.Peer, id uint32, f []byte) {
 			m.Corrupt.Add(1)
 			return
 		}
-		if m.replay.Seen(be64(b), be64(b[8:])) {
-			m.Replayed.Add(1)
+		if !m.relay.Allow(&e.share, link.FrameSize) { // first this: what we drop must not fill the memory for replays
+			m.Throttled.Add(1)
 			return
 		}
-		if !m.relay.Allow(&e.share, link.FrameSize) {
-			m.Throttled.Add(1)
+		if m.replay.Seen(be64(b), be64(b[8:])) {
+			m.Replayed.Add(1)
 			return
 		}
 		m.Relayed.Add(link.FrameSize)
@@ -770,10 +773,16 @@ func (m *Manager) gateway(p *link.Peer, id uint32, f []byte) {
 	m.deliver(e.next, f)
 }
 
-// Deliver sends a packet straight to a gateway, without an outbound tunnel. Only
-// for answers of a router that is public anyway (the DHT).
-func (m *Manager) Deliver(l wire.Lease, packet []byte) {
-	f := link.NewFrame(link.KindGateway, l.Tunnel)
-	copy(f[link.FrameHeader:], packet)
-	m.deliver(link.Target{Hash: l.Gateway, Addrs: []netip.AddrPort{l.Addr}}, f)
+// Deliver sends packets straight to a gateway, without an outbound tunnel. Only
+// for answers of a router that is public anyway (the DHT). Who asks chooses the
+// address, so a new link for this counts as a favour.
+func (m *Manager) Deliver(l wire.Lease, packets ...[]byte) {
+	if l.Gateway != m.o.Keys.Hash && m.o.Link.Peer(l.Gateway) == nil && !m.o.Link.Favour(l.Addr) {
+		return
+	}
+	for _, p := range packets {
+		f := link.NewFrame(link.KindGateway, l.Tunnel)
+		copy(f[link.FrameHeader:], p)
+		m.deliver(link.Target{Hash: l.Gateway, Addrs: []netip.AddrPort{l.Addr}}, f)
+	}
 }

@@ -143,6 +143,9 @@ func CleanName(s string) (string, error) {
 	if len(s) < 3 || len(s) > 40 {
 		return "", errors.New("a name needs 3 to 40 characters")
 	}
+	if strings.HasPrefix(s, "xn--") { // a browser shows this as other letters, that can look like a name you know
+		return "", errors.New("names with letters outside a-z are not allowed")
+	}
 	if s == "net" || s == "localhost" || s == "local" {
 		return "", errors.New("this name is reserved")
 	}

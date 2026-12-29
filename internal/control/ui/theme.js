@@ -25,4 +25,10 @@ const Theme = {
 };
 Theme.apply();
 Theme.system.addEventListener('change', () => Theme.apply());
-if (location.pathname === '/login') location.replace('/');
+if (location.pathname === '/login') {
+  // Half of the login is a cookie, and this is the other half. A cookie goes to
+  // every port of this computer, this stays with the page of the node.
+  const half = document.querySelector('meta[name=half]')?.content;
+  try { if (half) localStorage.setItem('dwaalspoor.half', half); } catch { /* then you cannot log in */ }
+  location.replace('/');
+}

@@ -265,6 +265,9 @@ func pmp(ctx context.Context, gw string, port int) (*Mapping, error) {
 	if err != nil {
 		return nil, err
 	}
+	if m[0] != 0 || binary.BigEndian.Uint16(m[8:]) != uint16(port) || binary.BigEndian.Uint16(m[10:]) == 0 {
+		return nil, errors.New("nat-pmp: an answer to another question")
+	}
 	return &Mapping{External: netip.AddrPortFrom(netip.AddrFrom4([4]byte(e[8:12])), binary.BigEndian.Uint16(m[10:])), Method: "NAT-PMP",
 		release: func() { ask(req(0), 16) }}, nil
 }

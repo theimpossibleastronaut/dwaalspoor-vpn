@@ -6,6 +6,7 @@ package logx
 import (
 	"fmt"
 	"io"
+	"net/netip"
 	"path"
 	"regexp"
 	"runtime"
@@ -51,9 +52,25 @@ func New(out io.Writer, level int, redact bool) *Logger {
 }
 
 var (
-	reIP   = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b|\[?[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{0,4}){3,7}\]?(:\d+)?`)
-	reName = regexp.MustCompile(`\b[a-z0-9.-]+\.dwaalspoor\b`)
+	reIP   = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b`)
+	reIP6  = regexp.MustCompile(`[0-9a-fA-F:]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*`)
+	reName = regexp.MustCompile(`(?i)\b[a-z0-9.-]+\.dwaalspoor\b`)
+	reHash = regexp.MustCompile(`(?i)\b[a-z2-7]{52}\b`)
 )
+
+func redacted(s string) string {
+	s = reIP6.ReplaceAllStringFunc(s, func(x string) string {
+		y := strings.TrimRight(x, ":.") // of the sentence
+		if strings.HasSuffix(x, "::") {
+			y = x
+		}
+		if _, err := netip.ParseAddr(y); err != nil {
+			return x
+		}
+		return "[ip]" + x[len(y):]
+	})
+	return reHash.ReplaceAllString(reName.ReplaceAllString(reIP.ReplaceAllString(s, "[ip]"), "[name].dwaalspoor"), "[hash]")
+}
 
 // OneLine replaces everything that is not ordinary text. Strangers and agents
 // choose a part of what we show, and a terminal obeys what is hidden in it: that
@@ -76,7 +93,7 @@ func (l *Logger) log(level int, area, format string, a ...any) {
 	}
 	msg := OneLine(fmt.Sprintf(format, a...))
 	if l.redact {
-		msg = reName.ReplaceAllString(reIP.ReplaceAllString(msg, "[ip]"), "[name].dwaalspoor")
+		msg = redacted(msg)
 	}
 	if len(msg) > 500 {
 		msg = msg[:500] + "…"

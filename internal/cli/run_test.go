@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -78,14 +79,17 @@ func TestRestart(t *testing.T) {
 
 	// Someone is logged in to the GUI.
 	var login struct{ URL string }
-	do("POST", "/api/login-code", nil, &login)
+	do("POST", "/api/login-code", map[string]int{"uid": person()}, &login)
 	res, err := http.Get(login.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
+	page, _ := io.ReadAll(res.Body)
 	res.Body.Close()
+	_, half, _ := strings.Cut(string(page), `name="half" content="`)
 	inside := func() bool {
 		r, _ := http.NewRequest("GET", cl.base+"/api/status", nil)
+		r.Header.Set("X-Dwaalspoor", half[:64])
 		r.AddCookie(res.Cookies()[0])
 		x, err := http.DefaultClient.Do(r)
 		if err != nil {
@@ -146,5 +150,40 @@ func TestRestart(t *testing.T) {
 	}
 	if j, _ := json.Marshal(status()); !strings.Contains(string(j), first.Address) {
 		t.Error("another address")
+	}
+}
+
+// Whoever took our port while the node was away never sees the token.
+func TestImpostor(t *testing.T) {
+	old := dir
+	dir = t.TempDir()
+	defer func() { dir = old }()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("5e", 32)
+	var seen strings.Builder
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Write(&seen)
+		io.WriteString(w, strings.Repeat("0", 64))
+	})}
+	go srv.Serve(l)
+	c := &client{"http://" + l.Addr().String(), token}
+	err = c.do("GET", "/api/status", nil, nil)
+	if !errors.As(err, new(impostor)) || errors.As(err, new(down)) {
+		t.Error("error:", err)
+	}
+	var out strings.Builder
+	bridge(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"), &out, c.base+"/mcp", token)
+	srv.Close()
+	if !strings.Contains(out.String(), l.Addr().String()) {
+		t.Error("the agent does not hear why:", out.String())
+	}
+	if s := seen.String(); s == "" || strings.Contains(s, token) || strings.Contains(s, "Authorization") {
+		t.Error("the impostor saw:", s)
+	}
+	if err := c.do("GET", "/api/status", nil, nil); !errors.As(err, new(down)) {
+		t.Error("nobody there:", err)
 	}
 }

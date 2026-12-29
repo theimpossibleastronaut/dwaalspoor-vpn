@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -143,11 +144,28 @@ func TestNetwork(t *testing.T) {
 	if err != nil || h != srv.svcK.Hash {
 		t.Fatal("resolve", err)
 	}
+	// The entrances that we know have moved. The second attempt must know that, the
+	// third one starts after eight seconds.
+	ls, err := cli.leaseSet(ctx, h, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := *ls
+	old.Leases = slices.Clone(ls.Leases)
+	for i := range old.Leases {
+		old.Leases[i].Tunnel ^= 1
+	}
+	cli.mu.Lock()
+	cli.leases[h] = &cachedLease{&old, time.Now()}
+	cli.mu.Unlock()
 	hc := cli.httpClient()
 	st := time.Now()
 	r, err := hc.Get("http://marty.dwaalspoor/")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if d := time.Since(st); d < 3*time.Second || d >= 8*time.Second {
+		t.Error("with old entrances the first page took", d)
 	}
 	b, _ := io.ReadAll(r.Body)
 	fmt.Printf("---- %q in %v\n", b, time.Since(st))
