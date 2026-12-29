@@ -65,8 +65,24 @@ jobs:
         env:
           DWAALSPOOR_TEST_WALL: "1"
         run: go test -count=1 -run TestWallReal -v ./internal/osnet
+      - name: Tests with race detector
+        if: runner.os == 'Linux'
+        run: CGO_ENABLED=1 GOGC=60 go test -race -timeout 30m ./...
+
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - name: The installer on a real Windows
-        if: runner.os == 'Windows'
         run: |
           go run ./tools/build -wintun windows/amd64
           setup=dist/dwaalspoor-vpn-setup.exe; dir="/c/Program Files/dwaalspoor-vpn"; data=/c/ProgramData/dwaalspoor-vpn
@@ -97,9 +113,6 @@ jobs:
           if rule || test -f "$menu"; then exit 1; fi
           "$dir/Dwaalspoor.exe" -remove -purge -quiet
           if test -e "$data"; then exit 1; fi
-      - name: Tests with race detector
-        if: runner.os == 'Linux'
-        run: CGO_ENABLED=1 GOGC=60 go test -race -timeout 30m ./...
 
   packages:
     runs-on: ubuntu-latest
