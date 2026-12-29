@@ -21,6 +21,8 @@ var (
 
 	reRelease = regexp.MustCompile(`^` + regexp.QuoteMeta(Home) + `/releases/tag/v([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})$`)
 	latestTLS = &tls.Config{MinVersion: tls.VersionTLS12} // replaced in tests
+	latest    = Latest                                    // these two as well
+	discovery = 10 * time.Minute                          // to find a first exit in
 )
 
 // Latest asks GitHub for the number of the newest release. GitHub answers with the
@@ -62,23 +64,26 @@ func Newer(a, b string) bool {
 // lookForUpdate asks once a day, and an hour later when that fails. It only tells the
 // owner. Through an exit when there is one: then GitHub does not see who asks. Without
 // one it goes like the traffic of any other program, so in full mode never around the
-// tunnel.
+// tunnel. An exit that the owner chose is always waited for.
 func (n *Node) lookForUpdate() {
 	n.mu.Lock()
-	on := n.Cfg.Node.Updates
+	on, chosen := n.Cfg.Node.Updates, n.Cfg.VPN.Exit != "auto"
 	n.mu.Unlock()
 	b, _ := n.St.Get("update-at")
 	if !on || len(b) == 8 && time.Since(time.Unix(int64(binary.BigEndian.Uint64(b)), 0)).Abs() < 24*time.Hour {
 		return
 	}
 	var dial func(context.Context, string, string) (net.Conn, error)
-	if _, _, ok := n.PickExit(); ok && !n.Seed {
+	if n.Seed { // it has no use for an exit
+	} else if _, _, ok := n.PickExit(); !ok && (chosen || time.Since(n.started) < discovery) {
+		return // maybe we only have to find it yet
+	} else if ok {
 		dial = func(ctx context.Context, _, addr string) (net.Conn, error) {
 			host, _, _ := net.SplitHostPort(addr)
 			return n.Net.Dial(ctx, host, 443)
 		}
 	}
-	v, err := Latest(n.ctx, dial)
+	v, err := latest(n.ctx, dial)
 	at := time.Now()
 	if err != nil {
 		n.Log.Info("node", "cannot look for a newer version: %v", err)

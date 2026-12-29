@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"dwaalspoor-vpn/internal/config"
 )
 
 func TestNewer(t *testing.T) {
@@ -48,5 +50,54 @@ func TestLatest(t *testing.T) {
 		if v, err := Latest(t.Context(), dial); v != want || (err == nil) != (want != "") {
 			t.Errorf("%q gives %q, %v", loc, v, err)
 		}
+	}
+}
+
+// Without an exit GitHub sees who asks. So that only happens when there really is none,
+// and never when the owner chose one.
+func TestLookForUpdate(t *testing.T) {
+	asked, direct := 0, false
+	oldLatest, oldWait, oldVersion := latest, discovery, Version
+	latest = func(_ context.Context, dial func(context.Context, string, string) (net.Conn, error)) (string, error) {
+		asked, direct = asked+1, dial == nil
+		return "0.5.0", nil
+	}
+	Version = "0.4.2"
+	defer func() { latest, discovery, Version = oldLatest, oldWait, oldVersion }()
+	x := newNet(t, 0)
+	n := x.start("client", false, func(c *config.Config) {})
+	if n.lookForUpdate(); asked != 0 {
+		t.Fatal("it did not look for an exit first")
+	}
+	discovery = 0
+	if err := n.Cfg.Set("vpn.exit", "home.dwaalspoor"); err != nil {
+		t.Fatal(err)
+	}
+	if n.lookForUpdate(); asked != 0 {
+		t.Fatal("it goes around the exit of the owner")
+	}
+	n.Cfg.Set("vpn.exit", "auto")
+	n.Cfg.Set("node.update_check", "false")
+	if n.lookForUpdate(); asked != 0 || n.Status().Update != "" {
+		t.Fatal("it is switched off")
+	}
+	n.Cfg.Set("node.update_check", "true")
+	n.lookForUpdate()
+	n.lookForUpdate()
+	if s := n.Status(); asked != 1 || !direct || s.Update != "0.5.0" {
+		t.Fatal(asked, direct, s.Update)
+	}
+	n.mu.Lock()
+	n.newest = Version
+	n.mu.Unlock()
+	if n.Status().Update != "" { // after the update
+		t.Fatal("still telling")
+	}
+	n.St.Put("update-at", make([]byte, 8))
+	n.mu.Lock()
+	n.exitHash = n.svcK.Hash
+	n.mu.Unlock()
+	if n.lookForUpdate(); asked != 1+1 || direct {
+		t.Fatal("not through the exit", asked, direct)
 	}
 }

@@ -30,8 +30,10 @@ const security = windows.OWNER_SECURITY_INFORMATION | windows.DACL_SECURITY_INFO
 // secureDir makes the data directory, for the system, the administrators and the
 // current user only. By default every user may read ProgramData, and make
 // directories in it: whoever made ours before us would own it, and with that all
-// that comes in it.
-func secureDir(d string) error {
+// that comes in it. The guests are people without administrator rights who may use
+// the node. They can only read: the service runs as the system, and whoever can put
+// a link in its directory can let it write anywhere.
+func secureDir(d string, guests ...string) error {
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return err
 	}
@@ -69,6 +71,16 @@ func secureDir(d string) error {
 	acl := "D:P"
 	for _, s := range who {
 		acl += "(A;OICI;FA;;;" + s + ")"
+	}
+	for _, g := range guests {
+		if g == "" || slices.Contains(who, g) {
+			continue
+		}
+		s, err := windows.StringToSid(g)
+		if err != nil {
+			return fmt.Errorf("--user %q: %w", g, err)
+		}
+		acl += "(A;OICI;FRFX;;;" + s.String() + ")"
 	}
 	n, err := windows.SecurityDescriptorFromString(acl)
 	if err != nil {
@@ -201,14 +213,29 @@ func asWindowsService(f func(context.Context) error) (bool, error) {
 	return true, svc.Run(serviceName, handler{f})
 }
 
-func install(exe, dir string) (string, error) {
+func install(exe, dir string, manual bool) (string, error) {
 	m, err := mgr.Connect()
 	if err != nil {
 		return "", err
 	}
 	defer m.Disconnect()
-	s, err := m.CreateService(serviceName, exe, mgr.Config{DisplayName: "Dwaalspoor VPN", StartType: mgr.StartAutomatic, DelayedAutoStart: true}, "run", "--dir", dir)
-	if err != nil {
+	c := mgr.Config{DisplayName: "Dwaalspoor VPN", StartType: mgr.StartAutomatic, DelayedAutoStart: true}
+	if manual {
+		c.StartType, c.DelayedAutoStart = mgr.StartManual, false
+	}
+	s, err := m.CreateService(serviceName, exe, c, "run", "--dir", dir)
+	if errors.Is(err, windows.ERROR_SERVICE_EXISTS) { // it stays, and gets the settings of now
+		if s, err = m.OpenService(serviceName); err != nil {
+			return "", err
+		}
+		defer s.Close()
+		now, err := s.Config()
+		if err != nil {
+			return "", err
+		}
+		now.BinaryPathName, now.StartType, now.DelayedAutoStart = windows.ComposeCommandLine([]string{exe, "run", "--dir", dir}), c.StartType, c.DelayedAutoStart
+		return "sc start " + serviceName, s.UpdateConfig(now)
+	} else if err != nil {
 		return "", err
 	}
 	defer s.Close()

@@ -211,7 +211,7 @@ dwaalspoor-vpn restart
 
 Once a day the node asks GitHub for the number of the newest release. Is there a newer one than yours? Then the GUI, `dwaalspoor-vpn status` and the log say so. It downloads and installs nothing: you decide, and you can [check the download](releases.md#checking-a-download) first.
 
-GitHub learns that somebody asks about this program. If your network has a [public exit](exit.md), the question goes through it. Otherwise it goes like the traffic of your other programs, and in `split` mode GitHub then sees your IP address. You do not want that? Switch it off, and look yourself whenever you like:
+GitHub learns that somebody asks about this program. If your network has a [public exit](exit.md), the question goes through it. If you chose an exit yourself, it goes through that one or not at all. Otherwise it goes like the traffic of your other programs, and in `split` mode GitHub then sees your IP address. You do not want that? Switch it off, and look yourself whenever you like:
 
 ```sh
 dwaalspoor-vpn config set node.update_check false
