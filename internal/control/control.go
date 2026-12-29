@@ -546,7 +546,7 @@ func (s *Server) routes() http.Handler {
 			v := newSecret()
 			half = newSecret()
 			s.sessions[sum(v)] = session{time.Now(), sum(half)}
-			http.SetCookie(w, &http.Cookie{Name: s.cookie(), Value: v, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600})
+			http.SetCookie(w, &http.Cookie{Name: s.cookie(), Value: v, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600})
 		}
 		s.mu.Unlock()
 		// No redirect: the cookie is SameSite=Strict and we may come from another
