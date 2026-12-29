@@ -408,7 +408,7 @@ type TraceHop struct {
 	Router ident.Hash
 	Range  string
 	Score  float64
-	RTT    []time.Duration // zero means no answer
+	RTT    []time.Duration // -1 means no answer; zero is an answer within one tick of the clock, half a millisecond on Windows
 }
 
 // Trace builds a fresh outbound tunnel and measures every hop. The tunnel is
@@ -437,7 +437,7 @@ func (p *Pool) Trace(ctx context.Context, probes int) ([]TraceHop, error) {
 			case d := <-done:
 				r.RTT = append(r.RTT, d)
 			case <-time.After(3 * time.Second):
-				r.RTT = append(r.RTT, 0)
+				r.RTT = append(r.RTT, -1)
 			case <-ctx.Done():
 				return out, ctx.Err()
 			}
