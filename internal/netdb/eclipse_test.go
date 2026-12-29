@@ -130,6 +130,24 @@ func (l *lab) ask(ctx context.Context, to *wire.RouterInfo, req []byte) ([]byte,
 	return nil, errors.New("no")
 }
 
+// tell is ask for d, where the good ones also say who a router is. Real ones have a
+// signature, and that is too much work here, so d gets to know him directly.
+func (l *lab) tell(d *DB) Asker {
+	return func(ctx context.Context, to *wire.RouterInfo, req []byte) ([]byte, error) {
+		if h := to.Hash(); req[0] == opRouter && !l.evil[h] && !l.hush[h] {
+			h = ident.Hash(req[1:])
+			if i := slices.IndexFunc(l.all, func(s spot) bool { return s.e.Info.Hash() == h }); i >= 0 && d.Get(h) == nil {
+				c := *l.all[i].e
+				c.Rep = reputation.New(time.Now())
+				d.mu.Lock()
+				d.routers[h] = &c
+				d.mu.Unlock()
+			}
+		}
+		return l.ask(ctx, to, req)
+	}
+}
+
 const labName = "a-rather-long-name"
 
 // Somebody makes routers that are next to a key, all in another network. Everybody
@@ -175,7 +193,8 @@ func TestEclipse(t *testing.T) {
 				l.lie = e
 				l.node(ident.Hash{1}, c.owner).Store(t.Context(), l.ask, KindName, key, r)
 				l.asked.Store(0)
-				n, err := Consensus(labName, l.node(ident.Hash{2}, c.who).Lookup(t.Context(), l.ask, KindName, key, nil), time.Now())
+				v := l.node(ident.Hash{2}, c.who)
+				n, err := Consensus(labName, v.Lookup(t.Context(), l.tell(v), KindName, key, nil), time.Now())
 				asked[1] += int(l.asked.Load())
 				if err == nil && n.Dest() == real.Dest() {
 					right++
@@ -203,23 +222,34 @@ func TestEclipse(t *testing.T) {
 func TestSilentGuides(t *testing.T) {
 	const rounds = 40
 	st := testDB(t).db
-	key := wire.NameKey(labName)
-	for _, evil := range []int{0, 12} {
+	for _, c := range []struct {
+		evil    int
+		unknown bool // nobody tells who the veterans are, only that they exist
+	}{{0, false}, {12, false}, {12, true}} {
 		right, wrong := 0, 0
 		for range rounds {
 			synctest.Test(t, func(t *testing.T) { // with its own clock, so silence takes no time
 				real, r := name(t, labName)
 				_, e := name(t, labName)
-				l := newLab(st, 300, evil, 0, key)
+				key := wire.NameKey(labName)
+				l := newLab(st, 300, c.evil, 0, key)
 				l.lie, l.hush = e, map[ident.Hash]bool{}
 				l.node(ident.Hash{1}, 30*day).Store(t.Context(), l.ask, KindName, key, r)
 				for i := range 100 {
 					s := l.add(rand.Uint64(), 20000+i, time.Hour)
 					l.all, l.hush[s.e.Info.Hash()] = append(l.all, s), true
 				}
+				v := l.node(ident.Hash{2}, time.Hour)
+				ask := l.tell(v)
+				if c.unknown {
+					ask = l.ask
+					for _, e := range closestAt(l.all, key, 20, time.Now(), true) {
+						delete(v.routers, e.Info.Hash())
+					}
+				}
 				ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second) // see lookupName
 				defer cancel()
-				n, err := Consensus(labName, l.node(ident.Hash{2}, time.Hour).Lookup(ctx, l.ask, KindName, key, nil), time.Now())
+				n, err := Consensus(labName, v.Lookup(ctx, ask, KindName, key, nil), time.Now())
 				if err == nil && n.Dest() == real.Dest() {
 					right++
 				} else if err == nil {
@@ -227,8 +257,8 @@ func TestSilentGuides(t *testing.T) {
 				}
 			})
 		}
-		t.Logf("%d evil: right %d, wrong %d of %d", evil, right, wrong, rounds)
-		if wrong > 1 || evil == 0 && right < rounds/2 {
+		t.Logf("%+v: right %d, wrong %d of %d", c, right, wrong, rounds)
+		if wrong > 1 || c.evil == 0 && right < rounds/2 {
 			t.Error("silence decides about a name")
 		}
 	}

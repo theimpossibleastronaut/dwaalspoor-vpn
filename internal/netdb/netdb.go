@@ -852,7 +852,7 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 		err   error
 		news  bool // only routers that we did not know yet
 		guide bool // from trusted
-		ok    bool
+		want  int
 	}
 	ch := make(chan res, 32)
 	send := func(r res) {
@@ -953,17 +953,27 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 			}
 		}
 	}
-	// second is how many answers we still want on the way sure.
-	second := 0
+	// want is how many of those on the way sure must have answered in the end. We may
+	// have asked them on the other way.
+	want := 0
+	heard := func() bool {
+		n := 0
+		for _, a := range out {
+			if slices.ContainsFunc(ways[sure].l, func(i *wire.RouterInfo) bool { return i.Hash() == a.From }) {
+				n++
+			}
+		}
+		return n >= want
+	}
 	if len(all) > Replicas+3 { // in a smaller network we ask everybody anyway
-		second = min(len(old), Replicas)
+		want = min(len(old), Replicas)
 		if len(old) < Replicas && sameDay(now, time.Now()) { // others only know the way of today
-			second = Replicas // until we know better
+			want = Replicas // until we know better
 			busy++
 			go func() {
 				r := res{way: sure, guide: true}
 				var l []*Entry
-				l, r.ok = d.trusted(ctx, ask, all, kind, key, first)
+				l, r.want = d.trusted(ctx, ask, all, kind, key, first)
 				for _, e := range l {
 					r.more = append(r.more, e.Info)
 				}
@@ -976,15 +986,11 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 	for busy > 0 {
 		select {
 		case <-ctx.Done():
-			return out, second <= 0
+			return out, heard()
 		case r := <-ch:
 			if r.guide {
 				busy--
-				if second -= Replicas; r.ok { // two of them are enough to raise doubt, see Consensus
-					second += min(len(r.more), 2)
-				} else {
-					second += Replicas
-				}
+				want = r.want
 			}
 			if r.news || r.guide {
 				ways[r.way].add(r.more...)
@@ -1011,9 +1017,7 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 				continue
 			}
 			good = true
-			if ways[near].add(r.more...); r.way == sure || r.a.Old {
-				second--
-			}
+			ways[near].add(r.more...)
 			out = append(out, r.a)
 			if len(r.a.Value) > 0 && enough != nil && enough(r.a.Value) {
 				return out, true
@@ -1021,7 +1025,7 @@ func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 			start()
 		}
 	}
-	return out, second <= 0
+	return out, heard()
 }
 
 // found reads the answer to a lookup: the record, and routers that are closer, each
@@ -1051,12 +1055,16 @@ const patience = 3 * time.Second
 // nobody for days. Five random routers, in different networks when there are that
 // many, say who theirs are, see holders. The ones that most of them name come first:
 // a single liar does not decide. And not the ones that we have already. A router that
-// is new as well can only name those. It fails when most of the five stay silent.
-func (d *DB) trusted(ctx context.Context, ask Asker, all []spot, kind uint8, key ident.Hash, have []*Entry) (out []*Entry, ok bool) {
+// is new as well can only name those.
+//
+// want is how many of them must answer. Two are enough to raise doubt, see Consensus.
+// That is also when we cannot find who they are: one that names good routers, and is
+// silent when we ask for their addresses, must not make it seem that there are none.
+func (d *DB) trusted(ctx context.Context, ask Asker, all []spot, kind uint8, key ident.Hash, have []*Entry) (out []*Entry, want int) {
 	req := (&wire.Writer{}).U8(opLookup).U8(kind).Hash(key).B
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	votes, by, order, heard := map[ident.Hash]int{}, map[ident.Hash]*wire.RouterInfo{}, []ident.Hash{}, 0
+	by, order, heard := map[ident.Hash][]*wire.RouterInfo{}, []ident.Hash{}, 0 // who named it
 	soon, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
 	// By lot, and not the closest to a random place: routers that somebody put next to
@@ -1075,20 +1083,26 @@ func (d *DB) trusted(ctx context.Context, ask Asker, all []spot, kind uint8, key
 			defer mu.Unlock()
 			heard++
 			for _, h := range l[:min(len(l), Replicas+3)] {
-				if votes[h]++; votes[h] == 1 && h != d.self && !has(have, h) {
-					by[h], order = e.Info, append(order, h)
+				if h == d.self || has(have, h) {
+					continue
+				}
+				if by[h] = append(by[h], e.Info); len(by[h]) == 1 {
+					order = append(order, h)
 				}
 			}
 		})
 	}
 	wg.Wait()
-	slices.SortStableFunc(order, func(a, b ident.Hash) int { return votes[b] - votes[a] })
+	slices.SortStableFunc(order, func(a, b ident.Hash) int { return len(by[b]) - len(by[a]) })
 	order = order[:min(len(order), Replicas+2)]
 	later, cancel2 := context.WithTimeout(ctx, patience)
 	defer cancel2()
 	for _, h := range order {
-		if d.Get(h) == nil {
-			wg.Go(func() { d.fetch(later, ask, by[h], h) })
+		if d.Get(h) != nil {
+			continue
+		}
+		for _, guide := range by[h] {
+			wg.Go(func() { d.fetch(later, ask, guide, h) })
 		}
 	}
 	wg.Wait()
@@ -1097,7 +1111,10 @@ func (d *DB) trusted(ctx context.Context, ask Asker, all []spot, kind uint8, key
 			out = append(out, e)
 		}
 	}
-	return out, heard > 2
+	if heard < 3 { // most of the five stay silent
+		return out, Replicas
+	}
+	return out, min(len(order), 2)
 }
 
 // fetch gets a RouterInfo we do not have yet.

@@ -358,12 +358,11 @@ func (ep *Endpoint) handshake(to ident.Hash, o *opening) {
 }
 
 // install adds a session, and makes it the current one for its destination. But
-// when they called us and we have a session that works, it first has to prove
-// itself: a recording of an old handshake looks the same as a new one, and
-// nobody is at the other end of it. ep.mu is held.
+// when they called us, it first has to prove itself: a recording of an old handshake
+// looks the same as a new one, and nobody is at the other end of it. See receive.
+// ep.mu is held.
 func (ep *Endpoint) install(s *Session) {
-	ep.bySID[s.recvSID] = s
-	if old := ep.peers[s.Remote]; s.Initiator || old == nil || !old.Initiator && !old.heard.Load() {
+	if ep.bySID[s.recvSID] = s; s.Initiator {
 		ep.current(s)
 	}
 }
@@ -1024,19 +1023,13 @@ func (ep *Endpoint) tick() {
 		current := ep.peers[s.Remote] == s
 		ep.mu.Unlock()
 		idle := now.Sub(time.Unix(0, s.lastData.Load()))
-		if idle > idleTimeout || !current && idle > 2*time.Minute {
+		// Whoever calls us says something within a second.
+		quiet := !s.Initiator && !s.heard.Load() && now.Sub(s.created) > 45*time.Second
+		if idle > idleTimeout || !current && idle > 2*time.Minute || quiet {
 			ep.remove(s)
 			continue
 		}
 		if !current {
-			continue
-		}
-		if !s.Initiator && !s.heard.Load() {
-			// Whoever calls us says something within a second. This one did not, so
-			// do not send anything after it: nobody is there, or nobody wants to be.
-			if now.Sub(s.created) > 45*time.Second {
-				ep.remove(s)
-			}
 			continue
 		}
 		if s.Initiator && now.Sub(s.created) > rekeyAfter {

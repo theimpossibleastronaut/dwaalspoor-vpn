@@ -168,7 +168,7 @@ Fully decentralised, readable and unbreakable at the same time does not exist. I
 | Flooding the DHT or pushing records out | A limit per neighbour and per node, fixed memory bounds. New records displace only other new ones |
 | Using up bandwidth | Token bucket on everything you forward. When scarce, every tunnel gets an equal share |
 | Using a relay as a weapon | At most two new connections per second per tunnel, and a limit per network for all connections that others ask for |
-| Replaying a handshake | One solved puzzle counts once, and a working session stays until the new one proves itself |
+| Replaying a handshake | One solved puzzle counts once, and a session that somebody else starts is only used after something came in on it |
 | Sybil: thousands of fake nodes | Argon2id per identity, six routers per network range, age, one vote and one DHT copy per range. All addresses of a node count, and so does the one it connects from. A node that says it is somewhere else gets a link only when it answers there. Nodes behind NAT that we only heard of count as one network together. For the minimum of three networks, only nodes count that we had a link with |
 | Pushing known nodes out of the list | A new node only takes the place of one with a lower score |
 | Guessing who you are by elimination | At least 4 other nodes, otherwise not a single tunnel is built. Only the owner can choose fewer, and then the warning stays |

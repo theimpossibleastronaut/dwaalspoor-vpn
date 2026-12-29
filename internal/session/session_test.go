@@ -168,7 +168,10 @@ func TestProveFirst(t *testing.T) {
 	works, replay := &Session{ep: ep, Remote: h, recvSID: 1}, &Session{ep: ep, Remote: h, recvSID: 2}
 	works.heard.Store(true)
 	works.held = []queued{{KindIP, []byte{1}}}
-	ep.install(works)
+	if ep.install(works); ep.peers[h] != nil || ep.bySID[1] != works {
+		t.Fatal("a session counts before anything came in, and there is no other one")
+	}
+	ep.current(works)
 	ep.install(replay)
 	if ep.peers[h] != works || ep.bySID[2] != replay {
 		t.Fatal("a session that nobody answers in took over")
