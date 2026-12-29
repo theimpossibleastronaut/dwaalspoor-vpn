@@ -1105,10 +1105,14 @@ func (n *Node) PickExit() (h ident.Hash, own, ok bool) {
 		return ident.Hash{}, false, false
 	}
 	now := time.Now()
-	e := n.DB.Pick(func(e *netdb.Entry) bool {
+	usable := func(e *netdb.Entry) bool {
 		x := e.Info.ExitDest
-		return e.Info.Has(wire.CapExit) && !x.IsZero() && now.After(n.badExit[x]) && (n.exitK == nil || x != n.exitK.Hash)
-	})
+		return e.Info.Has(wire.CapExit) && !x.IsZero() && (n.exitK == nil || x != n.exitK.Hash)
+	}
+	e := n.DB.Pick(func(e *netdb.Entry) bool { return usable(e) && now.After(n.badExit[e.Info.ExitDest]) })
+	if e == nil { // all of them failed, maybe because of our own connection: try again, rather than no internet for minutes
+		e = n.DB.Pick(usable)
+	}
 	if e == nil {
 		return ident.Hash{}, false, false
 	}

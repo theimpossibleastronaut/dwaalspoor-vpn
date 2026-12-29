@@ -322,6 +322,8 @@ func TestExitAndServices(t *testing.T) {
 
 	// Exit: friend reaches a clearnet address through the exit.
 	wait(t, "exit known", 30*time.Second, func() bool { _, _, ok := friend.PickExit(); return ok })
+	h, _, _ := friend.PickExit()
+	friend.exitFailed(h) // an exit is known before its entrances are: the first try may fail
 	r, err := friend.httpClient().Get(clear.URL)
 	if err != nil {
 		t.Fatal("exit:", err)
@@ -369,7 +371,7 @@ func TestExitAndServices(t *testing.T) {
 	if err == nil || thief.Name().Status != "taken" {
 		t.Fatal("name was stolen")
 	}
-	h, _ := friend.Resolve(x.ctx, "opa-big")
+	h, _ = friend.Resolve(x.ctx, "opa-big")
 	if h != srv.svcK.Hash {
 		t.Fatal("name points to the wrong destination")
 	}
