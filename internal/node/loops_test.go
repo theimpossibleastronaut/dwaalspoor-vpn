@@ -4,7 +4,33 @@ import (
 	"net/netip"
 	"testing"
 	"time"
+
+	"dwaalspoor-vpn/internal/netdb"
 )
+
+// New entrances go out again soon, and then less and less often.
+func TestPlan(t *testing.T) {
+	for _, c := range []struct {
+		kind   uint8
+		stored []int
+		want   time.Duration
+	}{
+		{netdb.KindLease, []int{0}, 3 * time.Second},
+		{netdb.KindLease, []int{5}, 5 * time.Second},
+		{netdb.KindLease, []int{5, 2, 5}, 20 * time.Second},
+		{netdb.KindLease, []int{5, 5, 5, 5, 5, 5, 5, 5}, 4 * time.Minute},
+		{netdb.KindLease, []int{5, 5, 5, 0}, 3 * time.Second},
+		{netdb.KindName, []int{0, 1}, 30 * time.Minute},
+	} {
+		p := &publication{kind: c.kind}
+		for _, n := range c.stored {
+			p.plan(n)
+		}
+		if p.pause != c.want {
+			t.Error(c, p.pause)
+		}
+	}
+}
 
 // A wrong date for a while must not cost us the audit log.
 func TestSteady(t *testing.T) {

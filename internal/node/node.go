@@ -132,12 +132,26 @@ type cachedLease struct {
 	at time.Time
 }
 type publication struct {
-	kind   uint8
-	key    ident.Hash
-	rec    []byte
-	at     time.Time
-	stored int
-	busy   bool
+	kind  uint8
+	key   ident.Hash
+	rec   []byte
+	at    time.Time
+	pause time.Duration // from at to the next time
+	busy  bool
+}
+
+// plan says when to store it again. Entrances are only in the memory of a router, and
+// while many restart, those that we know can be the next ones to forget them. So new
+// entrances go out again soon, and then less and less often. A name stays on disk.
+func (p *publication) plan(stored int) {
+	switch {
+	case stored == 0:
+		p.pause = 3 * time.Second
+	case p.kind == netdb.KindName:
+		p.pause = 30 * time.Minute
+	default:
+		p.pause = min(max(2*p.pause, 5*time.Second), 4*time.Minute)
+	}
 }
 
 type NameState struct {
@@ -903,23 +917,16 @@ func (n *Node) publish(id ident.Hash, kind uint8, key ident.Hash, rec []byte) {
 	go n.flushPublications()
 }
 
-// flushPublications stores what is new or was not stored for a while.
+// flushPublications stores what is new, and again what plan says.
 func (n *Node) flushPublications() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for id, p := range n.published {
-		every := 4 * time.Minute
-		if p.kind == netdb.KindName {
-			every = 30 * time.Minute
-		}
-		if p.stored == 0 {
-			every = 3 * time.Second
-		}
 		via := n.svcP
 		if n.exitK != nil && id == n.exitK.Hash {
 			via = n.exitP
 		}
-		if via == nil || p.busy || time.Since(p.at) < every { // without a pool: we are still starting
+		if via == nil || p.busy || time.Since(p.at) < p.pause { // without a pool: we are still starting
 			continue
 		}
 		p.busy, p.at = true, time.Now()
@@ -929,7 +936,8 @@ func (n *Node) flushPublications() {
 			defer cancel()
 			c := n.DB.Store(ctx, n.asker(via), kind, key, rec)
 			n.mu.Lock()
-			p.stored, p.busy = c, false
+			p.plan(c)
+			p.busy = false
 			current := n.published[id] == p
 			n.mu.Unlock()
 			if c > 0 || !current {

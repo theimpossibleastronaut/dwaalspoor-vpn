@@ -4,13 +4,20 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"io"
 	"math/rand/v2"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"dwaalspoor-vpn/internal/cryptox"
 	"dwaalspoor-vpn/internal/ident"
+	"dwaalspoor-vpn/internal/link"
+	"dwaalspoor-vpn/internal/logx"
+	"dwaalspoor-vpn/internal/netdb"
+	"dwaalspoor-vpn/internal/store"
+	"dwaalspoor-vpn/internal/tunnel"
 	"dwaalspoor-vpn/internal/wire"
 )
 
@@ -179,6 +186,47 @@ func TestProveFirst(t *testing.T) {
 	ep.current(replay) // what receive does when it hears something
 	if ep.peers[h] != replay || len(replay.held) != 1 || len(works.held) != 0 {
 		t.Fatal("the new session did not take over")
+	}
+}
+
+// The answer to a handshake must arrive when one of the two entrances is broken, the
+// second time at the latest.
+func TestAnswerAgain(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	k, other, log := ident.NewRouter(), ident.NewRouter(), logx.New(io.Discard, logx.Error, false)
+	l, err := link.New(link.Options{Keys: k, Info: func() *wire.RouterInfo { return nil }, Log: log, MaxPeers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	db := netdb.New(k.Hash, [8]byte{}, 0, false, st)
+	i := &wire.RouterInfo{SigPub: other.Sig.Public(), KEMPub: other.KEM.Public(), Published: time.Now(), Caps: wire.CapRelay | wire.CapReachable, Addrs: []netip.AddrPort{netip.MustParseAddrPort("1.1.1.1:1")}}
+	i.Sign(other)
+	if err := db.AddRouter(i, i.Addrs[0].Addr()); err != nil {
+		t.Fatal(err)
+	}
+	m := tunnel.NewManager(tunnel.Options{Keys: k, Link: l, DB: db, Log: log, Life: time.Minute})
+	m.SetMinNodes(1)
+	var came atomic.Int32
+	ep := &Endpoint{Log: log, Pool: m.NewPool(t.Context(), "test", 0, 0, 2, func([]byte) { came.Add(1) }, nil)} // without hops, so to ourselves
+	ep.init()
+	if err := ep.Pool.Ready(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	good := ep.Pool.Leases()[0]
+	bad := good
+	bad.Tunnel++
+	for range 50 {
+		came.Store(0)
+		s := ep.newSession(ident.Hash{1}, false, 1, 2, make([]byte, 32), make([]byte, 32), []wire.Lease{good, bad})
+		s.sendMessage([]byte{msgResp})
+		if s.sendAgain([]byte{msgResp}); came.Load() != 1 {
+			t.Fatal("answers that came:", came.Load())
+		}
 	}
 }
 

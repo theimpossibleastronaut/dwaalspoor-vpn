@@ -433,12 +433,13 @@ func (ep *Endpoint) connect(ctx context.Context, to ident.Hash, o *opening) (*Se
 	o.sid = sid
 	ep.mu.Unlock()
 	var last *tunnel.Tunnel
+	var door wire.Lease
 	tries := 5
 	if restarted { // many short attempts: the new entrances can be there any moment
 		tries = 12
 	}
 	for try := range tries {
-		if try > 0 && (restarted || try%2 == 0) { // maybe the entrances moved
+		if restarted && try > 0 || try%2 == 1 { // maybe the entrances moved
 			if l, err := ep.Resolve(ctx, to, true); err == nil {
 				ls = l
 			}
@@ -454,12 +455,12 @@ func (ep *Endpoint) connect(ctx context.Context, to ident.Hash, o *opening) (*Se
 		}
 		// The second attempt uses two different paths at once.
 		for range min(try+1, 2) {
-			l, ok := ep.pickLease(ls.Leases, wire.Lease{})
+			l, ok := ep.pickLease(ls.Leases, door)
 			out := ep.Pool.Outbound(last, l.Addr)
 			if out == nil || !ok {
 				continue
 			}
-			last = out
+			last, door = out, l
 			for _, f := range frags {
 				out.Send(l.Gateway, l.Addr, l.Tunnel, f)
 			}
@@ -575,8 +576,8 @@ func (ep *Endpoint) handleInit(m []byte) {
 	if a != nil && a.used { // a retry: our answer got lost, send the same one again
 		to, resp, at := a.to, a.resp, a.at
 		ep.mu.Unlock()
-		if to != nil && now.Sub(at) < 3*time.Minute {
-			to.sendMessage(resp)
+		if to != nil && !to.heard.Load() && now.Sub(at) < 3*time.Minute {
+			to.sendAgain(resp)
 		}
 		return
 	}
@@ -740,6 +741,15 @@ func (s *Session) move(now time.Time) (*tunnel.Tunnel, wire.Lease, bool) {
 	}
 	s.out, s.lease, s.since = out, l, now
 	return out, l, true
+}
+
+// sendAgain takes another path: the one before can be broken without us knowing, and
+// then the message would never arrive.
+func (s *Session) sendAgain(m []byte) {
+	s.mu.Lock()
+	s.move(time.Now())
+	s.mu.Unlock()
+	s.sendMessage(m)
 }
 
 func (s *Session) sendMessage(m []byte) {
