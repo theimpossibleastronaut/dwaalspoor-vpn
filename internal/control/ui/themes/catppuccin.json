@@ -1,0 +1,147 @@
+{
+  "name": "Catppuccin",
+  "source": "https://github.com/catppuccin/palette",
+  "license": "MIT",
+  "variants": [
+    {
+      "id": "latte",
+      "name": "Latte",
+      "dark": false,
+      "colors": {
+        "bg": "#eff1f5",
+        "side": "#e6e9ef",
+        "line": "#ccd0da",
+        "edge": "#bcc0cc",
+        "track": "#acb0be",
+        "dim": "#8c8fa1",
+        "ink2": "#5c5f77",
+        "ink": "#474a63",
+        "good": "#36971f",
+        "warn": "#d16703",
+        "bad": "#d20f39"
+      },
+      "accents": [
+        { "name": "mauve", "color": "#8839ef" },
+        { "name": "rosewater", "color": "#dc8a78" },
+        { "name": "flamingo", "color": "#dd7878" },
+        { "name": "pink", "color": "#ea76cb" },
+        { "name": "red", "color": "#d20f39" },
+        { "name": "maroon", "color": "#e64553" },
+        { "name": "peach", "color": "#fe640b" },
+        { "name": "yellow", "color": "#df8e1d" },
+        { "name": "green", "color": "#40a02b" },
+        { "name": "teal", "color": "#179299" },
+        { "name": "sky", "color": "#04a5e5" },
+        { "name": "sapphire", "color": "#209fb5" },
+        { "name": "blue", "color": "#1e66f5" },
+        { "name": "lavender", "color": "#7287fd" }
+      ],
+      "series": ["#3d7efe", "#dc5506", "#049299"]
+    },
+    {
+      "id": "frappe",
+      "name": "Frappé",
+      "dark": true,
+      "colors": {
+        "bg": "#303446",
+        "side": "#292c3c",
+        "line": "#414559",
+        "edge": "#51576d",
+        "track": "#626880",
+        "dim": "#838ba7",
+        "ink2": "#b5bfe2",
+        "ink": "#c6d0f5",
+        "good": "#a6d189",
+        "warn": "#eab383",
+        "bad": "#e78284"
+      },
+      "accents": [
+        { "name": "mauve", "color": "#ca9ee6" },
+        { "name": "rosewater", "color": "#f2d5cf" },
+        { "name": "flamingo", "color": "#eebebe" },
+        { "name": "pink", "color": "#f4b8e4" },
+        { "name": "red", "color": "#e78284" },
+        { "name": "maroon", "color": "#ea999c" },
+        { "name": "peach", "color": "#ef9f76" },
+        { "name": "yellow", "color": "#e5c890" },
+        { "name": "green", "color": "#a6d189" },
+        { "name": "teal", "color": "#81c8be" },
+        { "name": "sky", "color": "#99d1db" },
+        { "name": "sapphire", "color": "#85c1dc" },
+        { "name": "blue", "color": "#8caaee" },
+        { "name": "lavender", "color": "#babbf1" }
+      ],
+      "series": ["#7999e3", "#d88255", "#31b1a4"]
+    },
+    {
+      "id": "macchiato",
+      "name": "Macchiato",
+      "dark": true,
+      "colors": {
+        "bg": "#24273a",
+        "side": "#1e2030",
+        "line": "#363a4f",
+        "edge": "#494d64",
+        "track": "#5b6078",
+        "dim": "#8087a2",
+        "ink2": "#b8c0e0",
+        "ink": "#cad3f5",
+        "good": "#a6da95",
+        "warn": "#f2bf8f",
+        "bad": "#ed8796"
+      },
+      "accents": [
+        { "name": "mauve", "color": "#c6a0f6" },
+        { "name": "rosewater", "color": "#f4dbd6" },
+        { "name": "flamingo", "color": "#f0c6c6" },
+        { "name": "pink", "color": "#f5bde6" },
+        { "name": "red", "color": "#ed8796" },
+        { "name": "maroon", "color": "#ee99a0" },
+        { "name": "peach", "color": "#f5a97f" },
+        { "name": "yellow", "color": "#eed49f" },
+        { "name": "green", "color": "#a6da95" },
+        { "name": "teal", "color": "#8bd5ca" },
+        { "name": "sky", "color": "#91d7e3" },
+        { "name": "sapphire", "color": "#7dc4e4" },
+        { "name": "blue", "color": "#8aadf4" },
+        { "name": "lavender", "color": "#b7bdf8" }
+      ],
+      "series": ["#749ae6", "#d58457", "#31b1a3"]
+    },
+    {
+      "id": "mocha",
+      "name": "Mocha",
+      "dark": true,
+      "colors": {
+        "bg": "#1e1e2e",
+        "side": "#181825",
+        "line": "#313244",
+        "edge": "#45475a",
+        "track": "#585b70",
+        "dim": "#7f849c",
+        "ink2": "#bac2de",
+        "ink": "#cdd6f4",
+        "good": "#a6e3a1",
+        "warn": "#facb9b",
+        "bad": "#f38ba8"
+      },
+      "accents": [
+        { "name": "mauve", "color": "#cba6f7" },
+        { "name": "rosewater", "color": "#f5e0dc" },
+        { "name": "flamingo", "color": "#f2cdcd" },
+        { "name": "pink", "color": "#f5c2e7" },
+        { "name": "red", "color": "#f38ba8" },
+        { "name": "maroon", "color": "#eba0ac" },
+        { "name": "peach", "color": "#fab387" },
+        { "name": "yellow", "color": "#f9e2af" },
+        { "name": "green", "color": "#a6e3a1" },
+        { "name": "teal", "color": "#94e2d5" },
+        { "name": "sky", "color": "#89dceb" },
+        { "name": "sapphire", "color": "#74c7ec" },
+        { "name": "blue", "color": "#89b4fa" },
+        { "name": "lavender", "color": "#b4befe" }
+      ],
+      "series": ["#6d9be7", "#d18757", "#33b1a1"]
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "name": "Nord",
+  "source": "https://github.com/nordtheme/nord",
+  "license": "MIT",
+  "variants": [
+    {
+      "id": "light",
+      "name": "Snow Storm",
+      "dark": false,
+      "colors": {
+        "bg": "#eceff4",
+        "side": "#e5e9f0",
+        "line": "#d8dee9",
+        "edge": "#c3cad6",
+        "track": "#a7aebd",
+        "dim": "#848c9d",
+        "ink2": "#4c566a",
+        "ink": "#2e3440",
+        "good": "#738c5c",
+        "warn": "#ad7b51",
+        "bad": "#bf616a"
+      },
+      "accents": [
+        { "name": "blue", "color": "#5e81ac" },
+        { "name": "glacier", "color": "#81a1c1" },
+        { "name": "frost", "color": "#75adbd" },
+        { "name": "moss", "color": "#80acab" },
+        { "name": "red", "color": "#bf616a" },
+        { "name": "orange", "color": "#d08770" },
+        { "name": "yellow", "color": "#c1a263" },
+        { "name": "green", "color": "#94ae7d" },
+        { "name": "purple", "color": "#b48ead" }
+      ],
+      "series": ["#5286c4", "#be6d54", "#079392"]
+    },
+    {
+      "id": "dark",
+      "name": "Polar Night",
+      "dark": true,
+      "colors": {
+        "bg": "#2e3440",
+        "side": "#3b4252",
+        "line": "#434c5e",
+        "edge": "#4c566a",
+        "track": "#616a7d",
+        "dim": "#7d8696",
+        "ink2": "#d8dee9",
+        "ink": "#eceff4",
+        "good": "#a3be8c",
+        "warn": "#dea97e",
+        "bad": "#d07079"
+      },
+      "accents": [
+        { "name": "frost", "color": "#88c0d0" },
+        { "name": "moss", "color": "#8fbcbb" },
+        { "name": "glacier", "color": "#81a1c1" },
+        { "name": "blue", "color": "#5e81ac" },
+        { "name": "red", "color": "#bf616a" },
+        { "name": "orange", "color": "#d08770" },
+        { "name": "yellow", "color": "#ebcb8b" },
+        { "name": "green", "color": "#a3be8c" },
+        { "name": "purple", "color": "#b48ead" }
+      ],
+      "series": ["#6a9ede", "#d68268", "#27b0b0"]
+    }
+  ]
+}

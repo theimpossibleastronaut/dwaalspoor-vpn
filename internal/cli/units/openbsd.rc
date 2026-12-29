@@ -1,0 +1,8 @@
+#!/bin/ksh
+daemon="@BIN@"
+daemon_flags="run --dir @DIR@"
+. /etc/rc.d/rc.subr
+rc_bg=YES
+rc_reload=NO
+rc_post() { @BIN@ cleanup --dir @DIR@; }
+rc_cmd $1

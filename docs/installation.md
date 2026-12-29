@@ -1,0 +1,214 @@
+# Installation
+
+Take the archive for your system from `dist/`, or [build it yourself](../README.md#building).
+
+> **The public testnet is not active.** Installing works, but the default reseed server does not introduce you to a network. Use the reseed server or seed of a network you know, or [start one yourself](bootstrap.md).
+
+## Debian and Ubuntu
+
+```sh
+sudo apt install ./dwaalspoor-vpn_0.4.0_amd64.deb
+sudo dwaalspoor-vpn setup
+sudo systemctl enable --now dwaalspoor-vpn
+sudo usermod -aG dwaalspoor $USER     # then log in again
+dwaalspoor-vpn status
+```
+
+Members of the `dwaalspoor` group can use the CLI and GUI without sudo. That also lets them configure the node, so add only people who may do that.
+
+For clean DNS, `systemd-resolved` is recommended: `sudo apt install systemd-resolved`.
+
+## Arch Linux and CachyOS
+
+```sh
+cd packaging/arch && makepkg -si
+sudo dwaalspoor-vpn setup
+sudo systemctl enable --now dwaalspoor-vpn
+```
+
+Do you use NetworkManager without systemd-resolved? Then NetworkManager keeps rewriting `/etc/resolv.conf`. Enable systemd-resolved:
+
+```sh
+sudo systemctl enable --now systemd-resolved
+sudo ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+```
+
+## Windows
+
+1. Unpack the zip in, for example, `C:\Program Files\dwaalspoor-vpn`.
+2. Open a terminal as administrator:
+
+```powershell
+.\dwaalspoor-vpn.exe setup
+.\dwaalspoor-vpn.exe install
+sc start dwaalspoor-vpn
+.\dwaalspoor-vpn.exe gui
+```
+
+Windows Firewall asks for permission the first time. Allow this only if you take part as a relay.
+
+### With or without wintun
+
+The release zip contains `wintun.dll`, the signed driver of WireGuard. If you delete that file, or build without it, the node switches to the mode without a driver by itself. `dwaalspoor-vpn status` shows which one is active.
+
+| `vpn.adapter` | Driver | Administrator | What works |
+|---|---|---|---|
+| `interface` | yes | yes | Everything, including all internet traffic through an exit (`vpn.mode = "full"`) |
+| `loopback` | no | only for the DNS rule | `.dwaalspoor` in every program, on the ports in `vpn.loopback_ports` |
+| `none` | no | no | Programs that support a SOCKS5 proxy |
+
+In `loopback`, every name gets its own address in `127.19.0.0/16`. The node listens there and sends the connection through the network. Good to know:
+
+- **Protecting all traffic is not possible without a driver.** That is a limit of Windows, not of this program. So the node refuses to start with `vpn.mode = "full"` and no interface.
+- Only ports from the list work. If you need another: `config set vpn.loopback_ports 22,80,443,3000`.
+- Use `dwaalspoor-vpn ping`; the ordinary `ping` gets no answer.
+- Other users of the same computer can reach these addresses too, just like the proxy.
+
+**Not an administrator?** Use `none` or `loopback` and give your browser this proxy script: `http://127.0.0.1:7657/proxy.pac`. In Windows: Settings, Network & internet, Proxy, Use setup script. Only `.dwaalspoor` then goes through the proxy, the rest stays as it was.
+
+The kill switch on Windows puts rules in the Windows firewall. They stay if the program crashes, until it runs again or you run `dwaalspoor-vpn cleanup`. **This has not been tested on real Windows yet**, so [try it first](exit.md#the-kill-switch-per-system).
+
+## WSL
+
+WSL2 works like ordinary Linux. There are two ways:
+
+- **Only in WSL**: install the deb package in your distribution. Programs in WSL see `.dwaalspoor`, Windows does not.
+- **For both**: run the Windows version. To let WSL use it too, put the line `networkingMode=mirrored` and optionally `dnsTunneling=true` under `[wsl2]` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`.
+
+Do not run both in `full` mode at once, because traffic then goes through a tunnel inside a tunnel.
+
+## FreeBSD and OpenBSD
+
+```sh
+doas ./dwaalspoor-vpn setup
+doas ./dwaalspoor-vpn install
+# FreeBSD:  sysrc dwaalspoor_vpn_enable=YES && service dwaalspoor_vpn start
+# OpenBSD:  rcctl enable dwaalspoor_vpn && rcctl start dwaalspoor_vpn
+```
+
+OpenBSD needs the device `/dev/tun7`: `cd /dev && sh MAKEDEV tun7`. If `resolvd` is running, it can restore `/etc/resolv.conf`; disable it or set `vpn.manage_dns` to `false`.
+
+## Port forwarding
+
+By default the node asks your router for an open port through UPnP. If you switch `listen.upnp` off, you arrange that yourself:
+
+```sh
+dwaalspoor-vpn port            # what to fill in on your router
+dwaalspoor-vpn port --check    # let other nodes test whether it works
+```
+
+The GUI shows the same on Overview, with a Check button. The node picks a random UDP port once and keeps it, also after a restart. If another program takes that port, the node reports it and temporarily uses another, without forgetting the real one.
+
+The check asks three nodes to have someone else knock on your door, from an address your router has never seen. The majority decides, so one liar or one bad connection does not matter.
+
+The traffic light at the bottom left of the GUI:
+
+- **Green**: others reach you directly.
+- **Orange**: it works, but through others (NAT), you are only a client, or the node is still busy.
+- **Red**: nobody can reach you, there are too few nodes, or the node is not running.
+
+## Without root
+
+```sh
+dwaalspoor-vpn init --no-tun --seed 'host:4567#hash'
+dwaalspoor-vpn run
+curl --socks5-hostname 127.0.0.1:7650 http://marty.dwaalspoor/
+```
+
+Use `--socks5-hostname` and not `--socks5`: with the second, curl looks the name up itself, outside the network.
+
+## Without questions
+
+`setup` asks questions, `init` does not. Useful for scripts:
+
+```sh
+dwaalspoor-vpn init --reseed seeds.example.org --name marty --family auto
+dwaalspoor-vpn init --seed 'host:4567#hash'     # directly, without a reseed server
+```
+
+A reseed server is asked only when you set no seeds yourself and no known node answers. If your node has IPv4 and IPv6 but knows no nodes on one of them, it asks at most once a week. The server then sees your IP address. You may leave it empty: `config set network.reseed ''`.
+
+## A small network
+
+By default a node builds nothing while there are fewer than 4 others. If you are just starting, you may lower that yourself. It works at once, without a restart:
+
+```sh
+dwaalspoor-vpn config set network.min_nodes 2
+```
+
+In the GUI the error message has a *Run anyway* button that fills in the right number.
+
+- **Do this on every node you use yourself**, including those that run your services. A node that only forwards does not need it.
+- **Count the other nodes, not yourself.** A node with `participate.enabled = false` forwards nothing and does not count for others. If you use such a node in a network of three, set it to 1 everywhere.
+- **Tunnels get shorter** if there are too few nodes or networks. Two relays of the same owner still never end up in one tunnel. `status` shows how many relays you really have.
+- **Everything stays encrypted, but you are not anonymous.** With so few nodes, anyone can work out who talks to whom by elimination. `status` and the GUI keep saying so.
+
+When the network grows, new tunnels get longer again by themselves. Then set `network.min_nodes` back to 4.
+
+## Only IPv4 or only IPv6
+
+```sh
+dwaalspoor-vpn config set listen.family ipv6     # or ipv4, or auto
+```
+
+This is about how nodes reach each other, not about what you do inside the tunnel. `auto` is almost always best: a node with both can connect nodes with only IPv4 and nodes with only IPv6. Routes are chosen so that each relay can reach the next.
+
+Be careful with `ipv6`: UPnP then does nothing. Many home routers block incoming IPv6, so you have to allow the port there yourself. `dwaalspoor-vpn port` shows which one.
+
+## Autocomplete
+
+The Debian and Arch packages take care of this. Otherwise:
+
+```sh
+source <(dwaalspoor-vpn completion bash)                       # bash
+dwaalspoor-vpn completion zsh > "${fpath[1]}/_dwaalspoor-vpn"  # zsh
+dwaalspoor-vpn completion fish > ~/.config/fish/completions/dwaalspoor-vpn.fish
+dwaalspoor-vpn completion powershell | Out-String | Invoke-Expression
+```
+
+## Settings
+
+Everything is in `config.toml`, with an explanation at every line. `dwaalspoor-vpn config path` shows where. Change it by hand, in the GUI, or with:
+
+```sh
+dwaalspoor-vpn config set participate.bandwidth_mbit 25   # works at once
+dwaalspoor-vpn config set participate.enabled false       # after a restart
+dwaalspoor-vpn restart
+```
+
+| Setting | Default | |
+|---|---|---|
+| `participate.enabled` | `true` | Forward traffic of others |
+| `participate.bandwidth_mbit` | `10` | How much you give away |
+| `participate.max_tunnels` | `4000` | Room for how many tunnels of others. A tunnel costs about 2 kB. Up to version 0.3 this was 1000 |
+| `tunnels.inbound_hops`, `tunnels.outbound_hops` | `3` | Relays per tunnel, 0 to 6 |
+| `tunnels.count` | `2` | Parallel tunnels per direction |
+| `tunnels.cover_traffic` | `true` | Dummy traffic |
+| `network.reseed` | `dwaalspoor.theimpossibleastronaut.com` | Who introduces you to the network. The default is not active yet |
+| `network.min_nodes` | `4` | The minimum number of other nodes. Lower: see [A small network](#a-small-network) |
+| `listen.family` | `auto` | `auto`, `ipv4` or `ipv6` |
+| `listen.port` | `0` | 0 picks a random port and remembers it |
+| `listen.upnp` | `true` | Open the port through UPnP or NAT-PMP. Off: see [Port forwarding](#port-forwarding) |
+| `vpn.adapter` | `auto` | `interface`, `loopback` or `none`, see [With or without wintun](#with-or-without-wintun). `loopback` works on Windows and Linux |
+| `vpn.loopback_ports` | 14 well-known ports | Ports that work in `loopback` |
+| `vpn.mode` | `split` | `split`: only `.dwaalspoor`. `full`: everything. Easier: `dwaalspoor-vpn mode full` |
+| `vpn.exit` | `auto` | A public exit (hash) or a [node of your own](exit.md#your-own-node-as-an-exit) (name). Works at once |
+| `vpn.kill_switch` | `true` | In `full`: no internet rather than a leak. See [what it does per system](exit.md#the-kill-switch-per-system) |
+| `gateway.enabled` | `false` | TV and phone come along, see [Home network](home-network.md#the-gateway) |
+| `lan.share`, `lan.allow`, `lan.reach` | empty | Reach your home network from outside, see [Home from anywhere](home-network.md#home-from-anywhere) |
+| `exit.allow` | empty | Who may use this node as an exit, without making it public |
+| `vpn.identity` | `ephemeral` | A new sender address at every start |
+| `storage.keep_days`, `storage.keep_rows` | `7`, `50000` | Logs and statistics. The limit reached first counts |
+| `storage.audit_days` | `365` | How long the [audit log](agents.md#the-audit-log) is kept. 0 is forever |
+| `mcp.scopes` | everything except `fetch` | What [AI agents](agents.md#scopes) may do |
+| `network.psk` | empty | Shared secret: turns it into a closed network |
+| `node.language` | `en` | `en`, `nl` or `de`. `auto` follows your system or browser. For one command: `--lang nl` or `DWAALSPOOR_LANG=nl` |
+| `network.lan_discovery` | `false` | Find nodes on your own network |
+
+## Where are the keys?
+
+In the data directory: `/var/lib/dwaalspoor-vpn` (system service), `~/.config/dwaalspoor-vpn` (ordinary user), `C:\ProgramData\dwaalspoor-vpn` or `/var/db/dwaalspoor-vpn` (BSD).
+
+`node.db` is the encrypted database with your identity, `storage.key` its key. **Whoever has both is you**, and without those two you lose your address and your name. So make a backup with `dwaalspoor-vpn backup`, see [Backup and restore](backup.md).
+
+Do you not want the key on the same disk? Pass a passphrase in `DWAALSPOOR_PASSPHRASE`, from the very first start. Then `storage.key` is not needed.

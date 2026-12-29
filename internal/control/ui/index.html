@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dwaalspoor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e1e2e'/%3E%3Cpath d='M6 24c6 0 3-9 9-9s4 6 8 4 1-11 3-11' fill='none' stroke='%23cba6f7' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
+</head>
+<body>
+<aside>
+  <a class="brand" href="#overview">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 25c7 0 3-10 10-10s4 7 9 5 1-13 5-13"/></svg>
+    <span>Dwaalspoor</span>
+  </a>
+  <nav id="nav"></nav>
+  <a id="foot" href="#overview">
+    <span id="light" class="state" role="status"></span>
+    <span class="speed"><span>↓ <b id="down">–</b></span><span>↑ <b id="up">–</b></span></span>
+    <small id="version"></small>
+  </a>
+</aside>
+<div class="page">
+  <header><h1 id="title"></h1><div id="actions"></div></header>
+  <div id="notice" hidden></div>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

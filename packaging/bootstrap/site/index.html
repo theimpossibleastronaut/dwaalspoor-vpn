@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join Dwaalspoor</title>
+<meta name="description" content="Join the anonymous network Dwaalspoor. Work in progress: the public testnet is not active.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e1e2e'/%3E%3Cpath d='M6 24c6 0 3-9 9-9s4 6 8 4 1-11 3-11' fill='none' stroke='%23cba6f7' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+/* Catppuccin Latte and Mocha, the same colours and the same 4 px rhythm as the program. */
+:root { color-scheme: light dark; --bg: light-dark(#eff1f5, #1e1e2e); --side: light-dark(#e6e9ef, #181825); --line: light-dark(#ccd0da, #313244); --ink: light-dark(#4c4f69, #cdd6f4); --ink2: light-dark(#5c5f77, #bac2de); --accent: light-dark(#8839ef, #cba6f7); }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 400 16px/24px Inter, system-ui, "Segoe UI", Roboto, sans-serif; padding: 48px 16px 64px; }
+main { max-width: 640px; margin: 0 auto; display: grid; gap: 24px; }
+svg { width: 40px; height: 40px; fill: none; stroke: var(--accent); stroke-width: 3.4; stroke-linecap: round; }
+h1 { font-size: 24px; line-height: 32px; font-weight: 600; }
+h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
+section { display: grid; gap: 12px; }
+ol { padding-left: 24px; display: grid; gap: 12px; }
+li::marker { color: var(--ink2); }
+p, li { max-width: 60ch; }
+.soft { color: var(--ink2); font-size: 14px; line-height: 20px; }
+a { color: var(--accent); }
+code, pre { font: 13px/20px ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
+pre { background: var(--side); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin-top: 8px; overflow-x: auto; }
+.note { background: var(--side); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 12px 16px; }
+hr { border: 0; border-top: 1px solid var(--line); width: 100%; }
+</style>
+</head>
+<body>
+<main>
+  <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 25c7 0 3-10 10-10s4 7 9 5 1-13 5-13"/></svg>
+
+  <section>
+    <h1>Join Dwaalspoor</h1>
+    <p class="note"><strong>Work in progress.</strong> The public testnet is not active at the moment, so you cannot join a public network yet. The steps below are for when it is, or for a network of your own.</p>
+    <p>Dwaalspoor is an anonymous network, made of the people who take part. This server introduces newcomers to the first nodes. After that you no longer need it.</p>
+    <ol>
+      <li>@DOWNLOAD@ for Linux, Windows or BSD.</li>
+      <li>Answer a few questions. For the reseed server, enter the name of this site if it is not there already.
+        <pre>dwaalspoor-vpn setup</pre></li>
+      <li>Start the node and see how it goes.
+        <pre>sudo dwaalspoor-vpn run
+dwaalspoor-vpn status</pre></li>
+    </ol>
+    <p class="soft">This server sees your IP address once, like every website. It does not see what you do on the network. The network is young: use it to experiment, not when your safety depends on it.</p>
+  </section>
+
+  <hr>
+
+  <section>
+    <h2>Seeds</h2>
+    <p class="soft">Network: <code>@NETWORK@</code>. The program reads <a href=".well-known/dwaalspoor.json">this file</a>.</p>
+    <pre>@SEEDS@</pre>
+  </section>
+</main>
+</body>
+</html>

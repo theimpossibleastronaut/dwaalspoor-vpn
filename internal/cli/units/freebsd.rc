@@ -1,0 +1,14 @@
+#!/bin/sh
+# PROVIDE: dwaalspoor_vpn
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+. /etc/rc.subr
+name=dwaalspoor_vpn
+rcvar=dwaalspoor_vpn_enable
+load_rc_config $name
+: ${dwaalspoor_vpn_enable:=NO}
+pidfile=/var/run/dwaalspoor-vpn.pid
+command=/usr/sbin/daemon
+command_args="-r -S -P ${pidfile} @BIN@ run --dir @DIR@"
+stop_postcmd="@BIN@ cleanup --dir @DIR@"
+run_rc_command "$1"

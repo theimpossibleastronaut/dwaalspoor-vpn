@@ -1,0 +1,12 @@
+# The reseed server. Caddy gets the certificate by itself.
+# Leave out a "log" line: then nobody keeps a list of who joined.
+dwaalspoor.theimpossibleastronaut.com {
+	root * /srv/dwaalspoor
+	header {
+		Cache-Control "max-age=300"
+		Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+	file_server
+}

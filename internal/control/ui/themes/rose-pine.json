@@ -1,0 +1,88 @@
+{
+  "name": "Rosé Pine",
+  "source": "https://github.com/rose-pine/palette",
+  "license": "MIT",
+  "variants": [
+    {
+      "id": "dawn",
+      "name": "Dawn",
+      "dark": false,
+      "colors": {
+        "bg": "#faf4ed",
+        "side": "#fffaf3",
+        "line": "#f2e9e1",
+        "edge": "#dfdad9",
+        "track": "#cecacd",
+        "dim": "#9893a5",
+        "ink2": "#706c8a",
+        "ink": "#464261",
+        "good": "#56949f",
+        "warn": "#c27c0c",
+        "bad": "#b4637a"
+      },
+      "accents": [
+        { "name": "iris", "color": "#907aa9" },
+        { "name": "rose", "color": "#d7827e" },
+        { "name": "love", "color": "#b4637a" },
+        { "name": "gold", "color": "#ea9d34" },
+        { "name": "foam", "color": "#56949f" },
+        { "name": "pine", "color": "#286983" }
+      ],
+      "series": ["#2692ba", "#b97503", "#9674bb"]
+    },
+    {
+      "id": "moon",
+      "name": "Moon",
+      "dark": true,
+      "colors": {
+        "bg": "#232136",
+        "side": "#2a273f",
+        "line": "#393552",
+        "edge": "#44415a",
+        "track": "#56526e",
+        "dim": "#6e6a86",
+        "ink2": "#938fad",
+        "ink": "#e0def4",
+        "good": "#9ccfd8",
+        "warn": "#f6c177",
+        "bad": "#eb6f92"
+      },
+      "accents": [
+        { "name": "iris", "color": "#c4a7e7" },
+        { "name": "rose", "color": "#ea9a97" },
+        { "name": "love", "color": "#eb6f92" },
+        { "name": "gold", "color": "#f6c177" },
+        { "name": "foam", "color": "#9ccfd8" },
+        { "name": "pine", "color": "#3e8fb0" }
+      ],
+      "series": ["#42a8d1", "#c78f39", "#ab89d2"]
+    },
+    {
+      "id": "main",
+      "name": "Main",
+      "dark": true,
+      "colors": {
+        "bg": "#191724",
+        "side": "#1f1d2e",
+        "line": "#26233a",
+        "edge": "#403d52",
+        "track": "#524f67",
+        "dim": "#6e6a86",
+        "ink2": "#908caa",
+        "ink": "#e0def4",
+        "good": "#9ccfd8",
+        "warn": "#f6c177",
+        "bad": "#eb6f92"
+      },
+      "accents": [
+        { "name": "iris", "color": "#c4a7e7" },
+        { "name": "rose", "color": "#ebbcba" },
+        { "name": "love", "color": "#eb6f92" },
+        { "name": "gold", "color": "#f6c177" },
+        { "name": "foam", "color": "#9ccfd8" },
+        { "name": "pine", "color": "#31748f" }
+      ],
+      "series": ["#42a8d1", "#c78f39", "#ab89d2"]
+    }
+  ]
+}

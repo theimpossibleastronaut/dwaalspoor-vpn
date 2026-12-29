@@ -1,0 +1,873 @@
+// Package netdb is what a node knows about the network: routers with their
+// reputation, and the slice of the DHT (lease sets, names) it stores for others.
+package netdb
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"dwaalspoor-vpn/internal/cryptox"
+	"dwaalspoor-vpn/internal/ident"
+	"dwaalspoor-vpn/internal/limit"
+	"dwaalspoor-vpn/internal/link"
+	"dwaalspoor-vpn/internal/reputation"
+	"dwaalspoor-vpn/internal/store"
+	"dwaalspoor-vpn/internal/wire"
+)
+
+const (
+	Replicas   = 5
+	maxRouters = 3000
+	maxLeases  = 4000
+	maxNames   = 10000
+	perRange   = 6 // routers we remember per /16 or /32
+	MinScore   = 25
+)
+
+type Entry struct {
+	Info   *wire.RouterInfo
+	Rep    *reputation.Record
+	Seen   time.Time
+	Probed time.Time
+	dirty  bool
+}
+
+type DB struct {
+	Version string // ours, set before use
+	mu      sync.RWMutex
+	self    ident.Hash
+	netID   [8]byte
+	powBits int
+	private bool
+	db      *store.Store
+	routers map[ident.Hash]*Entry
+	drop    [][]byte
+	leases  shelf[*wire.LeaseSet]
+	names   shelf[*wire.NameRecord]
+	verify  *limit.Bucket // new routers
+	puts    *limit.Bucket // records for the DHT
+	down    map[ident.Hash]*outage
+
+	smu      sync.Mutex // only for the list in near.go
+	spotList []spot
+	spotsAt  time.Time
+	nearOf   map[ident.Hash]ident.Hash
+	nearDay  string
+}
+
+// outage keeps a router that does not answer out of new tunnels for a while.
+// This is about speed, not about trust: the score changes separately.
+type outage struct {
+	until time.Time
+	n     int
+}
+
+func New(self ident.Hash, netID [8]byte, powBits int, allowPrivate bool, db *store.Store) *DB {
+	d := &DB{self: self, netID: netID, powBits: powBits, private: allowPrivate, db: db,
+		routers: map[ident.Hash]*Entry{}, leases: newShelf[*wire.LeaseSet](maxLeases, 30*time.Minute), names: newShelf[*wire.NameRecord](maxNames, 24*time.Hour),
+		verify: limit.NewBucket(40, 400), puts: limit.NewBucket(200, 600), down: map[ident.Hash]*outage{}}
+	now := time.Now()
+	db.Routers(func(r store.RouterRow) {
+		// Reputation is kept even when the RouterInfo itself is too old.
+		if i, err := wire.DecodeRouterInfo(r.Info); err == nil && now.Sub(r.Seen) < 30*24*time.Hour && i.NetID == netID {
+			d.routers[i.Hash()] = &Entry{Info: i, Rep: reputation.Decode(r.Rep, now), Seen: r.Seen}
+		} else {
+			d.drop = append(d.drop, r.Hash)
+		}
+	})
+	var gone []string
+	db.Names(func(b []byte) {
+		if n, err := wire.DecodeNameRecord(b, now); err == nil {
+			if out, full := d.names.put(wire.NameKey(n.Name), n, self, n.Registered); full {
+				gone = append(gone, out.Name)
+			}
+		}
+	})
+	for _, x := range gone {
+		db.DropName(x)
+	}
+	return d
+}
+
+// Save writes changed routers to disk.
+func (d *DB) Save() error {
+	d.mu.Lock()
+	var rows []store.RouterRow
+	for h, e := range d.routers {
+		if e.dirty {
+			rows = append(rows, store.RouterRow{Hash: append([]byte(nil), h[:]...), Info: e.Info.Encode(), Rep: e.Rep.Encode(), Seen: e.Seen})
+			e.dirty = false
+		}
+	}
+	drop := d.drop
+	d.drop = nil
+	d.mu.Unlock()
+	return d.db.SaveRouters(rows, drop)
+}
+
+var ErrRejected = errors.New("netdb: record rejected")
+
+func fresh(i *wire.RouterInfo, now time.Time) bool {
+	return now.Sub(i.Published) < wire.RouterMaxAge && i.Published.Sub(now) < wire.MaxClockSkew
+}
+
+// AddRouter validates a RouterInfo and stores it. The signature was checked by
+// the decoder already.
+func (d *DB) AddRouter(i *wire.RouterInfo, direct bool) error {
+	now := time.Now()
+	h := i.Hash()
+	if h == d.self {
+		return nil
+	}
+	if i.NetID != d.netID || !i.Has(wire.CapRelay) || !fresh(i, now) {
+		return ErrRejected
+	}
+	d.mu.RLock()
+	e := d.routers[h]
+	d.mu.RUnlock()
+	if e == nil {
+		// Memory-hard to create, cheap to check, and checked at a limited rate.
+		if !d.verify.Allow(1) || !cryptox.CheckIdentity(h[:], i.PowNonce, d.powBits) {
+			return ErrRejected
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if e = d.routers[h]; e != nil {
+		if i.Published.After(e.Info.Published) {
+			e.Info, e.dirty = i, true
+		}
+		if direct {
+			e.Seen, e.dirty = now, true
+		}
+		return nil
+	}
+	if !d.private {
+		// Also for those that come to us themselves. They keep the link, but one
+		// server full of nodes must not become most of what we know.
+		if n := d.rangeCount(i); !direct && n >= perRange {
+			return ErrRejected
+		} else if n >= 2*perRange {
+			return nil
+		}
+	}
+	if len(d.routers) >= maxRouters {
+		d.evict()
+	}
+	d.routers[h] = &Entry{Info: i, Rep: reputation.New(now), Seen: now, dirty: true}
+	return nil
+}
+
+func (d *DB) rangeCount(i *wire.RouterInfo) int {
+	l, n := RangesOf(i), 0
+	for _, e := range d.routers {
+		if slices.ContainsFunc(RangesOf(e.Info), func(r string) bool { return slices.Contains(l, r) }) {
+			n++
+		}
+	}
+	return n
+}
+
+// evict drops the router with the lowest score that was not seen recently.
+func (d *DB) evict() {
+	var worst ident.Hash
+	low := 1e9
+	for h, e := range d.routers {
+		if s := e.Rep.Score() - time.Since(e.Seen).Hours(); s < low {
+			worst, low = h, s
+		}
+	}
+	d.drop = append(d.drop, append([]byte(nil), worst[:]...))
+	delete(d.routers, worst)
+}
+
+// RangeOf names the network neighbourhood of a router.
+func RangeOf(i *wire.RouterInfo) string {
+	if len(i.Addrs) > 0 {
+		return link.Range(i.Addrs[0].Addr())
+	}
+	if len(i.Introducers) > 0 {
+		return "behind-nat:" + i.Hash().Short()
+	}
+	return ""
+}
+
+// RangesOf names all of them. A router tells its own addresses, so the first one
+// can be made up. Two routers that share any network count as neighbours.
+func RangesOf(i *wire.RouterInfo) (out []string) {
+	for _, a := range i.Addrs {
+		if r := link.Range(a.Addr()); !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, RangeOf(i))
+	}
+	return
+}
+
+// Get returns a copy of what we know about a router, or nil.
+func (d *DB) Get(h ident.Hash) *Entry {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if e := d.routers[h]; e != nil {
+		c := *e
+		return &c
+	}
+	return nil
+}
+
+// Rep returns the reputation of a known router, or a throw-away record.
+func (d *DB) Rep(h ident.Hash) *reputation.Record {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if e := d.routers[h]; e != nil {
+		e.dirty = true
+		return e.Rep
+	}
+	return reputation.New(time.Now())
+}
+
+// Avoid keeps h out of new tunnels: 20 seconds at first, at most 10 minutes.
+func (d *DB) Avoid(h ident.Hash) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.avoid(h)
+}
+
+func (d *DB) avoid(h ident.Hash) {
+	o := d.down[h]
+	if o == nil {
+		o = &outage{}
+		d.down[h] = o
+	}
+	now := time.Now()
+	if now.Before(o.until) {
+		return
+	}
+	o.until = now.Add(min(20*time.Second<<min(o.n, 5), 10*time.Minute))
+	o.n++
+}
+
+// Back forgets the outage of h: it came to us itself.
+func (d *DB) Back(h ident.Hash) {
+	d.mu.Lock()
+	delete(d.down, h)
+	d.mu.Unlock()
+}
+
+func (d *DB) Down(h ident.Hash) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	o := d.down[h]
+	return o != nil && time.Now().Before(o.until)
+}
+
+// Online forgets all outages: after a change of network they say nothing.
+func (d *DB) Online() {
+	d.mu.Lock()
+	clear(d.down)
+	d.mu.Unlock()
+}
+
+// Touch records whether we could connect to a router.
+func (d *DB) Touch(h ident.Hash, ok bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ok {
+		delete(d.down, h)
+	} else {
+		d.avoid(h)
+	}
+	if e := d.routers[h]; e != nil {
+		now := time.Now()
+		if ok {
+			e.Seen = now
+		}
+		e.Probed, e.dirty = now, true
+		e.Rep.Probe(ok)
+	}
+}
+
+func (d *DB) Len() int {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return len(d.routers)
+}
+
+// Entries returns a copy of the list, for the GUI and for maintenance.
+func (d *DB) Entries() []Entry {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]Entry, 0, len(d.routers))
+	for _, e := range d.routers {
+		out = append(out, *e)
+	}
+	return out
+}
+
+// usable lists routers that may be used for f right now.
+func (d *DB) usable(f func(e *Entry) bool) []*Entry {
+	now := time.Now()
+	var good, spare, down []*Entry
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for h, e := range d.routers {
+		if !fresh(e.Info, now) || e.Rep.Banned() || f != nil && !f(e) {
+			continue
+		}
+		c := *e // a copy: the entry itself may change while the caller works with it
+		if o := d.down[h]; o != nil && now.Before(o.until) {
+			down = append(down, &c)
+			continue
+		}
+		if e.Rep.Score() >= MinScore {
+			good = append(good, &c)
+		} else {
+			spare = append(spare, &c)
+		}
+	}
+	if len(good) < 6 { // young network: better a newcomer than no connection
+		good = append(good, spare...)
+	}
+	if len(good) == 0 { // everybody gone at once? Then it was us
+		return down
+	}
+	return good
+}
+
+// Available counts the other routers that seem to be there: a fresh record, not
+// banned, and connected to us or not known to be gone. One failure is not enough
+// to be gone: when our own network changes, everything fails once.
+func (d *DB) Available(connected func(ident.Hash) bool) (nodes, networks int) {
+	c := d.Census(connected)
+	return c.Nodes, c.Networks
+}
+
+// Census describes the other nodes that can be used right now.
+type Census struct {
+	Nodes    int `json:"nodes"`
+	Networks int `json:"networks"`
+	Largest  int `json:"largest_network"` // nodes in the biggest of these networks
+	Trusted  int `json:"trusted"`         // score of 60 and up
+	New      int `json:"building_trust"`  // 25 to 60: a new node starts at 33
+	Low      int `json:"low_trust"`
+	Banned   int `json:"banned"` // proven to break the rules, not in Nodes
+}
+
+func (d *DB) Census(connected func(ident.Hash) bool) (c Census) {
+	now := time.Now()
+	ranges := map[string]int{}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for h, e := range d.routers {
+		p := e.Rep.Parts(now)
+		if p.Banned {
+			c.Banned++
+			continue
+		}
+		if o := d.down[h]; !fresh(e.Info, now) || o != nil && o.n >= 2 && !connected(h) {
+			continue
+		}
+		c.Nodes++
+		r := RangeOf(e.Info)
+		ranges[r]++
+		c.Largest = max(c.Largest, ranges[r])
+		switch {
+		case p.Score >= 60:
+			c.Trusted++
+		case p.Score >= 25:
+			c.New++
+		default:
+			c.Low++
+		}
+	}
+	c.Networks = len(ranges)
+	return
+}
+
+// Pick chooses one router at random, weighted by score and offered bandwidth.
+// The bandwidth weight is capped: promising a lot must not attract all traffic.
+func (d *DB) Pick(f func(e *Entry) bool) *Entry {
+	return d.PickBy(f, func(*Entry) float64 { return 1 })
+}
+
+// versionBonus is for routers with our version or a newer one: they have the
+// same protections. It is small on purpose. Everyone can claim to be new, and
+// what a node says about itself must not weigh more than how it behaves.
+const versionBonus = 1.25
+
+// PickBy is Pick with an extra weight.
+func (d *DB) PickBy(f func(e *Entry) bool, extra func(e *Entry) float64) *Entry {
+	l := d.usable(f)
+	w := make([]float64, len(l))
+	now, sum := time.Now(), 0.0
+	for i, e := range l {
+		s := e.Rep.Score() / 100
+		w[i] = (0.05 + s*s) * (0.5 + min(float64(e.Info.Bandwidth)/20000, 2)) * extra(e)
+		if !Older(e.Info.Version, d.Version) {
+			w[i] *= versionBonus
+		}
+		// A router that is there renews its record every hour. News takes a while to
+		// reach us, but after many hours it is probably gone.
+		if age := now.Sub(e.Info.Published); age > 8*time.Hour {
+			w[i] *= 0.2
+		} else if age > 3*time.Hour {
+			w[i] *= 0.5
+		}
+		sum += w[i]
+	}
+	x := rand.Float64() * sum
+	for i := range l {
+		if x -= w[i]; x <= 0 {
+			return l[i]
+		}
+	}
+	return nil
+}
+
+// Older compares versions like 0.10.2. What we cannot read counts as older,
+// unless it is exactly the same.
+func Older(v, than string) bool {
+	if v == than {
+		return false
+	}
+	a, okA := parseVersion(v)
+	b, okB := parseVersion(than)
+	return !okA || !okB || slices.Compare(a[:], b[:]) < 0
+}
+
+func parseVersion(s string) (v [3]int, ok bool) {
+	s, _, _ = strings.Cut(strings.TrimPrefix(s, "v"), "-")
+	p := strings.Split(s, ".")
+	if len(p) != 3 {
+		return v, false
+	}
+	for i := range p {
+		n, err := strconv.ParseUint(p[i], 10, 20)
+		if err != nil {
+			return v, false
+		}
+		v[i] = int(n)
+	}
+	return v, true
+}
+
+// Random returns up to n shuffled usable routers.
+func (d *DB) Random(n int, f func(e *Entry) bool) []*Entry {
+	l := d.usable(f)
+	rand.Shuffle(len(l), func(i, j int) { l[i], l[j] = l[j], l[i] })
+	return l[:min(n, len(l))]
+}
+
+func closer(target, a, b ident.Hash) bool {
+	for i := range target {
+		if x, y := a[i]^target[i], b[i]^target[i]; x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// DHT server side. Requests arrive sealed, through a tunnel: we do not know who asks.
+// ---------------------------------------------------------------------------
+
+const (
+	opLookup = 1
+	opStore  = 2
+	opRouter = 3
+
+	KindLease = 1
+	KindName  = 2
+)
+
+// Handle answers one DHT request.
+func (d *DB) Handle(b []byte) []byte {
+	r := &wire.Reader{B: b}
+	w := &wire.Writer{}
+	now := time.Now()
+	switch r.U8() {
+	case opLookup:
+		kind, key := r.U8(), r.Hash()
+		if r.Done() != nil {
+			return nil
+		}
+		w.Bytes(d.local(kind, key, now))
+		c := closest(d.spots(true), key, Replicas+3)
+		w.U8(uint8(len(c)))
+		for _, e := range c {
+			w.Hash(e.Info.Hash())
+		}
+	case opStore:
+		kind, rec := r.U8(), r.Bytes(16<<10)
+		if r.Done() != nil {
+			return nil
+		}
+		ok := uint8(0)
+		if d.put(kind, rec, now) == nil {
+			ok = 1
+		}
+		w.U8(ok)
+	case opRouter:
+		h := r.Hash()
+		if r.Done() != nil {
+			return nil
+		}
+		var raw []byte
+		if e := d.Get(h); e != nil {
+			raw = e.Info.Encode()
+		}
+		w.Bytes(raw)
+	}
+	return w.B
+}
+
+func (d *DB) local(kind uint8, key ident.Hash, now time.Time) []byte {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	switch kind {
+	case KindLease:
+		if l, ok := d.leases.get(key); ok && l.Expires().After(now) {
+			return l.Encode()
+		}
+	case KindName:
+		if n, ok := d.names.get(key); ok && n.Expires().After(now) {
+			return n.Encode()
+		}
+	}
+	return nil
+}
+
+func (d *DB) put(kind uint8, rec []byte, now time.Time) error {
+	if !d.puts.Allow(1) {
+		return ErrRejected
+	}
+	switch kind {
+	case KindLease:
+		l, err := wire.DecodeLeaseSet(rec, now)
+		if err != nil {
+			return err
+		}
+		k := wire.LeaseKey(ident.Addr(l.Hash()))
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if o, ok := d.leases.get(k); ok && !l.Published.After(o.Published) {
+			if string(o.Encode()) != string(rec) {
+				return ErrRejected // say so, then the owner can date it later
+			}
+			return nil
+		}
+		d.leases.put(k, l, d.self, now)
+		return nil
+	case KindName:
+		n, err := wire.DecodeNameRecord(rec, now)
+		if err != nil {
+			return err
+		}
+		k := wire.NameKey(n.Name)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if o, ok := d.names.get(k); ok && o.Expires().After(now) {
+			// First come, first served. The claimed date is not trusted: what
+			// counts is that WE already know another owner.
+			if o.Dest() != n.Dest() || !n.Renewed.After(o.Renewed) {
+				if o.Dest() == n.Dest() {
+					return nil
+				}
+				return ErrRejected
+			}
+		}
+		if out, full := d.names.put(k, n, d.self, now); full {
+			if out == n {
+				return ErrRejected
+			}
+			if err := d.db.DropName(out.Name); err != nil {
+				return err
+			}
+		}
+		return d.db.SaveName(n.Name, rec, n.Expires())
+	}
+	return ErrRejected
+}
+
+// Sweep removes expired records.
+func (d *DB) Sweep() {
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.leases.drop(func(l *wire.LeaseSet) bool { return !l.Expires().After(now) })
+	d.names.drop(func(n *wire.NameRecord) bool { return !n.Expires().After(now) })
+	for h, o := range d.down {
+		if now.Sub(o.until) > time.Hour {
+			delete(d.down, h)
+		}
+	}
+	for h, e := range d.routers {
+		if now.Sub(e.Seen) > 30*24*time.Hour {
+			d.drop = append(d.drop, append([]byte(nil), h[:]...))
+			delete(d.routers, h)
+		}
+	}
+}
+
+func (d *DB) Stored() (leases, names int) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return len(d.leases.m), len(d.names.m)
+}
+
+// ---------------------------------------------------------------------------
+// DHT client side
+// ---------------------------------------------------------------------------
+
+// Asker sends a sealed request to a router through a tunnel.
+type Asker func(ctx context.Context, to *wire.RouterInfo, msg []byte) ([]byte, error)
+
+type Answer struct {
+	From  ident.Hash
+	Range string // the network it came from
+	Score float64
+	Value []byte
+}
+
+// Lookup walks towards the key. It returns all answers it got, so the caller
+// can compare them. enough stops early (for records that prove themselves).
+func (d *DB) Lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, enough func(v []byte) bool) []Answer {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	now := time.Now()
+	target := wire.RoutingKey(key, now)
+	req := (&wire.Writer{}).U8(opLookup).U8(kind).Hash(key).B
+	asked := map[ident.Hash]bool{d.self: true}
+	short := map[ident.Hash]*wire.RouterInfo{}
+	for _, e := range d.Closest(key, Replicas+3) {
+		short[e.Info.Hash()] = e.Info
+	}
+	type res struct {
+		a    Answer
+		more []*wire.RouterInfo
+		err  error
+		news bool // only routers that we did not know yet
+	}
+	ch := make(chan res, 32)
+	var out []Answer
+	if v := d.local(kind, key, now); v != nil { // we may be responsible ourselves
+		out = append(out, Answer{d.self, "", 60, v})
+		if enough != nil && enough(v) {
+			return out
+		}
+	}
+	busy, good := 0, 0
+	start := func() {
+		for busy < 3 && good+busy < Replicas+2 {
+			var best *wire.RouterInfo
+			for h, i := range short {
+				if !asked[h] && (best == nil || closer(target, wire.RoutingKey(h, now), wire.RoutingKey(best.Hash(), now))) {
+					best = i
+				}
+			}
+			if best == nil {
+				return
+			}
+			asked[best.Hash()] = true
+			busy++
+			go func() {
+				r := res{a: Answer{From: best.Hash(), Range: RangeOf(best), Score: d.Rep(best.Hash()).Score()}}
+				b, err := ask(ctx, best, req)
+				rd := &wire.Reader{B: b}
+				if r.err = err; err == nil {
+					r.a.Value = rd.Bytes(16 << 10)
+					n := int(rd.U8())
+					var hs []ident.Hash
+					for range min(n, 16) {
+						hs = append(hs, rd.Hash())
+					}
+					var unknown []ident.Hash
+					if r.err = rd.Done(); r.err == nil {
+						for _, h := range hs {
+							if e := d.Get(h); e != nil {
+								r.more = append(r.more, e.Info)
+							} else if h != d.self && len(unknown) < 2 {
+								unknown = append(unknown, h)
+							}
+						}
+					}
+					// Asking for routers we do not know takes time, and the one who
+					// names them can make that as long as he likes. So it runs beside
+					// the search, and the search does not wait for it.
+					for _, h := range unknown {
+						go func() {
+							if i := d.fetch(ctx, ask, best, h); i != nil {
+								select {
+								case ch <- res{more: []*wire.RouterInfo{i}, news: true}:
+								case <-ctx.Done():
+								}
+							}
+						}()
+					}
+				}
+				ch <- r
+			}()
+		}
+	}
+	start()
+	for busy > 0 {
+		select {
+		case <-ctx.Done():
+			return out
+		case r := <-ch:
+			if r.news {
+				for _, i := range r.more {
+					if short[i.Hash()] == nil {
+						short[i.Hash()] = i
+					}
+				}
+				start()
+				continue
+			}
+			busy--
+			d.Rep(r.a.From).Observe(r.err == nil, 0.5)
+			if r.err != nil {
+				if good > 0 { // others do answer, so it is not our tunnel
+					d.Avoid(r.a.From)
+				}
+				start()
+				continue
+			}
+			good++
+			for _, i := range r.more {
+				if short[i.Hash()] == nil {
+					short[i.Hash()] = i
+				}
+			}
+			out = append(out, r.a)
+			if len(r.a.Value) > 0 && enough != nil && enough(r.a.Value) {
+				return out
+			}
+			start()
+		}
+	}
+	return out
+}
+
+// fetch gets a RouterInfo we do not have yet.
+func (d *DB) fetch(ctx context.Context, ask Asker, from *wire.RouterInfo, h ident.Hash) *wire.RouterInfo {
+	b, err := ask(ctx, from, (&wire.Writer{}).U8(opRouter).Hash(h).B)
+	if err != nil {
+		return nil
+	}
+	r := &wire.Reader{B: b}
+	raw := r.Bytes(16 << 10)
+	if r.Done() != nil || len(raw) == 0 {
+		return nil
+	}
+	i, err := wire.DecodeRouterInfo(raw)
+	if err != nil || i.Hash() != h || d.AddRouter(i, false) != nil {
+		return nil
+	}
+	return i
+}
+
+// Store publishes a record on the responsible routers and counts successes.
+func (d *DB) Store(ctx context.Context, ask Asker, kind uint8, key ident.Hash, rec []byte) int {
+	req := (&wire.Writer{}).U8(opStore).U8(kind).Bytes(rec).B
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	n := 0
+	for _, e := range d.Closest(key, Replicas) {
+		wg.Go(func() {
+			for range 2 {
+				b, err := ask(ctx, e.Info, req)
+				if err == nil {
+					e.Rep.Observe(true, 0.5)
+					if len(b) == 1 && b[0] == 1 {
+						mu.Lock()
+						n++
+						mu.Unlock()
+					}
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				e.Rep.Observe(false, 0.5)
+			}
+		})
+	}
+	wg.Wait()
+	return n
+}
+
+// onePerRange gives every network one vote, when there are enough networks for
+// it. Someone who runs ten nodes on one server has one opinion.
+func onePerRange(l []Answer) []Answer {
+	best := map[string]Answer{}
+	for _, a := range l {
+		if b, ok := best[a.Range]; !ok || a.Score > b.Score {
+			best[a.Range] = a
+		}
+	}
+	if len(best) < 3 {
+		return l
+	}
+	out := make([]Answer, 0, len(best))
+	for _, a := range best {
+		out = append(out, a)
+	}
+	return out
+}
+
+// ErrDisagree means that no answer has a majority behind it.
+var ErrDisagree = errors.New("routers disagree about the owner of this name")
+
+// Consensus picks the destination that most (reputation-weighted) routers agree
+// on. A single router, however good, never decides alone in a grown network.
+func Consensus(answers []Answer, now time.Time) (*wire.NameRecord, error) {
+	weight := map[ident.Hash]float64{}
+	votes := map[ident.Hash]int{}
+	rec := map[ident.Hash]*wire.NameRecord{}
+	total := 0.0
+	for _, a := range onePerRange(answers) {
+		if len(a.Value) == 0 {
+			continue
+		}
+		n, err := wire.DecodeNameRecord(a.Value, now)
+		if err != nil {
+			continue
+		}
+		h := n.Dest()
+		weight[h] += 10 + a.Score
+		votes[h]++
+		total += 10 + a.Score
+		rec[h] = n
+	}
+	for h, w := range weight {
+		if w <= total/2 {
+			continue
+		}
+		if votes[h] < 2 && len(answers) > 3 {
+			return nil, errors.New("only one router knows this name")
+		}
+		return rec[h], nil
+	}
+	if total > 0 {
+		return nil, ErrDisagree
+	}
+	return nil, errors.New("name not found")
+}
+
+// Addrs is a helper for host routes and diagnostics.
+func Addrs(i *wire.RouterInfo) (out []netip.Addr) {
+	for _, a := range i.Addrs {
+		out = append(out, a.Addr())
+	}
+	return
+}

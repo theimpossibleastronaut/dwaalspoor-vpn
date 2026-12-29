@@ -1,0 +1,62 @@
+# One bootstrap node. Every instance has its own user, directory and address,
+# and sees nothing of the others. Made for bootstrap.sh, which writes the
+# settings to /etc/dwaalspoor-seeds/<number>.env.
+[Unit]
+Description=Dwaalspoor bootstrap node %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=dwaalseed%i
+Group=dwaalseed%i
+EnvironmentFile=/etc/dwaalspoor-seeds/%i.env
+StateDirectory=dwaalspoor-seeds/%i
+StateDirectoryMode=0700
+UMask=0077
+
+# These two run as root, outside the sandbox. "preferred_lft 0" keeps the server
+# from using this address for its own traffic, "nodad" makes it work at once.
+ExecStartPre=+/bin/sh -c '[ "$ADD" != yes ] || ip address replace "$ADDRESS/$BITS" dev "$INTERFACE" preferred_lft 0 $NODAD'
+ExecStopPost=+/bin/sh -c '[ "$ADD" != yes ] || ip address del "$ADDRESS/$BITS" dev "$INTERFACE" || true'
+ExecStart=/usr/bin/dwaalspoor-vpn --dir %S/dwaalspoor-seeds/%i seed
+Restart=always
+RestartSec=5
+
+# A node needs a socket and its own directory. Nothing else.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+InaccessiblePaths=-/etc/dwaalspoor-seeds -/etc/ssh -/root
+# Never a way into the network behind this server.
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10
+
+# One node cannot take the server down.
+MemoryMax=512M
+TasksMax=256
+CPUWeight=50
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

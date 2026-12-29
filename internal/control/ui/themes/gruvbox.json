@@ -1,0 +1,63 @@
+{
+  "name": "Gruvbox",
+  "source": "https://github.com/morhetz/gruvbox",
+  "license": "MIT",
+  "variants": [
+    {
+      "id": "light",
+      "name": "Light",
+      "dark": false,
+      "colors": {
+        "bg": "#fbf1c7",
+        "side": "#f2e5bc",
+        "line": "#ebdbb2",
+        "edge": "#d5c4a1",
+        "track": "#bdae93",
+        "dim": "#928374",
+        "ink2": "#665c54",
+        "ink": "#3c3836",
+        "good": "#79740e",
+        "warn": "#b2580c",
+        "bad": "#9d0006"
+      },
+      "accents": [
+        { "name": "orange", "color": "#af3a03" },
+        { "name": "red", "color": "#9d0006" },
+        { "name": "yellow", "color": "#b57614" },
+        { "name": "green", "color": "#79740e" },
+        { "name": "aqua", "color": "#427b58" },
+        { "name": "blue", "color": "#076678" },
+        { "name": "purple", "color": "#8f3f71" }
+      ],
+      "series": ["#058fa8", "#db5623", "#3d9160"]
+    },
+    {
+      "id": "dark",
+      "name": "Dark",
+      "dark": true,
+      "colors": {
+        "bg": "#282828",
+        "side": "#1d2021",
+        "line": "#3c3836",
+        "edge": "#504945",
+        "track": "#665c54",
+        "dim": "#928374",
+        "ink2": "#bdae93",
+        "ink": "#ebdbb2",
+        "good": "#b8bb26",
+        "warn": "#fc9f24",
+        "bad": "#fb4934"
+      },
+      "accents": [
+        { "name": "orange", "color": "#fe8019" },
+        { "name": "red", "color": "#fb4934" },
+        { "name": "yellow", "color": "#fabd2f" },
+        { "name": "green", "color": "#b8bb26" },
+        { "name": "aqua", "color": "#8ec07c" },
+        { "name": "blue", "color": "#83a598" },
+        { "name": "purple", "color": "#d3869b" }
+      ],
+      "series": ["#46b191", "#c59208", "#d37d96"]
+    }
+  ]
+}
