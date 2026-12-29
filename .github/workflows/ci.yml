@@ -122,6 +122,10 @@ jobs:
           sudo apt-get purge -y dwaalspoor-vpn
           if systemctl is-active dwaalspoor-vpn; then exit 1; fi
           mkdir unpacked && tar -xzf dist/*-linux-amd64.tar.gz -C unpacked --strip-components=1
+          # Where everybody can change the program, it must refuse. A runner starts like that.
+          sudo chmod o+w /usr/local/bin
+          if sudo unpacked/install.sh; then exit 1; fi
+          sudo chmod go-w /usr/local /usr/local/bin
           sudo unpacked/install.sh
           up
           sudo unpacked/install.sh # an update, while it runs
