@@ -59,6 +59,7 @@ type Node struct {
 	Redact   bool   `toml:"redact_logs"`
 	Publish  bool   `toml:"publish"`
 	Ping     bool   `toml:"answer_ping"`
+	Updates  bool   `toml:"update_check"`
 }
 type Participate struct {
 	Enabled    bool    `toml:"enabled"`
@@ -144,7 +145,7 @@ type Service struct {
 func Default() *Config {
 	return &Config{
 		Network:     Network{ID: "dwaalspoor-main", Seeds: []string{}, Reseed: DefaultReseed, MinNodes: 4, PowBits: 8},
-		Node:        Node{Language: "en", LogLevel: "info", Redact: true, Publish: true, Ping: true},
+		Node:        Node{Language: "en", LogLevel: "info", Redact: true, Publish: true, Ping: true, Updates: true},
 		Participate: Participate{Enabled: true, Bandwidth: 10, MaxTunnels: 4000},
 		Listen:      Listen{Port: 0, Family: "auto", Bind: "", UPnP: true, Announce: []string{}},
 		Tunnels:     Tunnels{InHops: 3, OutHops: 3, Count: 2, Lifetime: 10, Cover: true},
@@ -410,7 +411,7 @@ var Scopes = []string{"status", "diagnostics", "fetch", "services", "manage"}
 // agent that a web page fooled would do exactly that, and the audit log only
 // tells it afterwards.
 var locked = []string{"storage.audit_days", "tunnels.inbound_hops", "tunnels.outbound_hops", "tunnels.allow_same_network",
-	"vpn.dns_upstream", "vpn.kill_switch", "node.redact_logs", "exit.enabled", "exit.allow", "exit.hops", "lan.share", "lan.allow", "gateway.trusted"}
+	"vpn.dns_upstream", "vpn.kill_switch", "node.redact_logs", "node.update_check", "exit.enabled", "exit.allow", "exit.hops", "lan.share", "lan.allow", "gateway.trusted"}
 
 // Locked settings are out of reach for agents. They decide about the rights of
 // the agent itself, about what is remembered of its actions, about which network
@@ -704,6 +705,10 @@ redact_logs = {{q .Node.Redact}}
 publish = {{q .Node.Publish}}
 # Answer "dwaalspoor-vpn ping".
 answer_ping = {{q .Node.Ping}}
+# Ask GitHub once a day whether there is a newer version, and tell you. Nothing is
+# downloaded or installed. Through an exit when there is one. Otherwise GitHub sees
+# your IP address, like when you download it there. Live.
+update_check = {{q .Node.Updates}}
 
 [participate]
 # Forward encrypted traffic of others. This also hides your own traffic.

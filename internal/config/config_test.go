@@ -107,7 +107,7 @@ func TestHelpAndLocks(t *testing.T) {
 			t.Errorf("%s: %q does not survive Text and Set: %v", k, old, err)
 		}
 	}
-	for _, k := range []string{"mcp.scopes", "mcp.enabled", "control.listen", "storage.audit_days", "network.psk", "dev.allow_private_networks"} {
+	for _, k := range []string{"mcp.scopes", "mcp.enabled", "control.listen", "storage.audit_days", "network.psk", "dev.allow_private_networks", "node.update_check"} {
 		if !Locked(k) {
 			t.Errorf("an agent can change %s", k)
 		}

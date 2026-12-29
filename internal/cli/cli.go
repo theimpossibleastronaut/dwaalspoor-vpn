@@ -138,9 +138,7 @@ func build() *cobra.Command {
 			fmt.Println(T("msg.cleaned"))
 			return nil
 		}},
-		&cobra.Command{Use: "version", Short: T("cmd.version"), Args: cobra.NoArgs, Run: func(c *cobra.Command, a []string) {
-			fmt.Printf("dwaalspoor-vpn %s (%s, %s/%s)\n", node.Version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
-		}})
+		cmdVersion())
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
 	for _, c := range root.Commands() {
@@ -156,6 +154,28 @@ func build() *cobra.Command {
 		}
 	}
 	return root
+}
+
+func cmdVersion() *cobra.Command {
+	var check bool
+	c := &cobra.Command{Use: "version", Short: T("cmd.version"), Args: cobra.NoArgs, RunE: func(c *cobra.Command, a []string) error {
+		fmt.Printf("dwaalspoor-vpn %s (%s, %s/%s)\n", node.Version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		if !check {
+			return nil
+		}
+		v, err := node.Latest(c.Context(), nil)
+		if err != nil {
+			return err
+		}
+		if node.Newer(v, node.Version) {
+			fmt.Println(T("update.new", v) + ": " + node.Home + "/releases/latest")
+		} else {
+			fmt.Println(T("update.none", v))
+		}
+		return nil
+	}}
+	c.Flags().BoolVar(&check, "check", false, T("flag.update"))
+	return c
 }
 
 func emit(v any) error {
@@ -496,6 +516,9 @@ func cmdStatus() *cobra.Command {
 		table(os.Stdout, rows)
 		if s.IsExit {
 			fmt.Println("! " + T("msg.exitwarn"))
+		}
+		if s.Update != "" {
+			fmt.Println("! " + T("update.new", s.Update) + ": " + node.Home + "/releases/latest")
 		}
 		if s.Small && s.State != "error" {
 			fmt.Println("! " + T("small.title", s.Available) + ". " + T("small.d", s.InHops, s.OutHops))

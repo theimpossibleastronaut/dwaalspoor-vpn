@@ -68,6 +68,9 @@ func (n *Node) loops() {
 			n.St.AddLogs(q)
 		}
 	})
+	if Newer(Version, "0.0.0") { // not for a build without a number
+		n.every(2*time.Minute, n.lookForUpdate)
+	}
 	var clock calendar
 	n.every(5*time.Minute, func() {
 		n.St.Prune(n.Cfg.Storage.Days, n.Cfg.Storage.Rows)

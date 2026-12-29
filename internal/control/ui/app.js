@@ -66,14 +66,20 @@ function light(s) {
   put($('down'), 'textContent', s ? bits(s.rate.down) : '–');
   put($('up'), 'textContent', s ? bits(s.rate.up) : '–');
   if (s) put($('version'), 'textContent', 'dwaalspoor-vpn ' + s.version);
-  if (s && !restarting) notice(s.restart_needed);
+  if (s && !restarting) notice(s);
 }
 let restarting = false;
-function notice(on) {
-  const el = $('notice');
-  if (el.hidden === !on) return;
-  el.hidden = !on;
-  if (on) el.replaceChildren(h('div', { className: 'card alarm mild' }, row(h('strong', null, t('ui.restart.needed')), t('ui.restart.d'), h('button', { type: 'button', onclick: attempt(restart) }, t('ui.restart')))));
+let noticed = '';
+function notice(s) {
+  const fresh = s.update !== Theme.get('skip', '') && s.update, k = s.restart_needed ? 'restart' : fresh || '';
+  if (k === noticed) return;
+  noticed = k;
+  $('notice').hidden = !k;
+  if (k) $('notice').replaceChildren(h('div', { className: 'card alarm mild' }, s.restart_needed
+    ? row(h('strong', null, t('ui.restart.needed')), t('ui.restart.d'), h('button', { type: 'button', onclick: attempt(restart) }, t('ui.restart')))
+    : row(h('strong', null, t('update.new', fresh)), t('ui.update.d', s.version), h('div', { className: 'btns' },
+      h('button', { type: 'button', className: 'quiet', onclick: () => { Theme.set('skip', fresh); notice(s); } }, t('ui.update.skip')),
+      h('a', { className: 'button', target: '_blank', rel: 'noreferrer', href: 'https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/tag/v' + fresh }, t('ui.update.get'))))));
 }
 // comeback waits until the node has restarted, and then shows the page as it is.
 async function comeback() {
@@ -86,7 +92,7 @@ async function comeback() {
       try { status = await api('status'); if (status.uptime_seconds < Math.min(was, 30) || i > 20) break; } catch (e) { if (!e) return; }
     }
   } finally { restarting = false; }
-  $('notice').hidden = true;
+  $('notice').hidden = true; noticed = '';
   await language(); show();
 }
 const restart = async () => { await api('restart', 'POST'); await comeback(); };
@@ -506,7 +512,7 @@ function logs(view) {
 
 // ---------------------------------------------------------------- settings
 
-const live = new Set(['node.language', 'participate.bandwidth_mbit', 'node.answer_ping', 'storage.keep_days', 'storage.keep_rows', 'mcp.enabled', 'listen.upnp', 'network.min_nodes', 'storage.audit_days', 'mcp.scopes', 'vpn.exit']);
+const live = new Set(['node.language', 'node.update_check', 'participate.bandwidth_mbit', 'node.answer_ping', 'storage.keep_days', 'storage.keep_rows', 'mcp.enabled', 'listen.upnp', 'network.min_nodes', 'storage.audit_days', 'mcp.scopes', 'vpn.exit']);
 const layout = () => [
   ['ui.g.network', ['node.hostname', 'hostname', 'text', 1], ['network.reseed', 'reseed', 'text', 1], ['listen.family', 'family', [['auto', t('ui.set.family.auto')], ['ipv4', 'IPv4'], ['ipv6', 'IPv6']], 1], ['participate.enabled', 'participate', 'bool', 1], ['participate.bandwidth_mbit', 'bandwidth', 'num'], ['network.min_nodes', 'minnodes', 'num', 1], ['listen.upnp', 'upnp', 'bool', 1], ['listen.port', 'port', 'num', 1], ['node.answer_ping', 'ping', 'bool']],
   ['ui.g.tunnels', ['tunnels.outbound_hops', 'outhops', 'num', 1], ['tunnels.inbound_hops', 'inhops', 'num', 1], ['tunnels.count', 'count', 'num', 1], ['tunnels.cover_traffic', 'cover', 'bool', 1]],
@@ -635,7 +641,7 @@ async function settings(view) {
   const agents = card(line(['mcp.enabled', 'agents', 'bool', 1]), ['status', 'diagnostics', 'services', 'manage', 'fetch'].map(may), h('a', { className: 'row', href: '#logs/audit' }, h('div', null, t('ui.agents.log')), val(t('ui.view'))));
   const gw = await gatewayCard(cfg);
   const saved = group(t('backup.title'), backupCard((await api('integrity')).last_backup));
-  main.replaceChildren(group(t('ui.g.look'), await themePicker()), group(null, card(row(t('ui.set.language'), null, control('node.language', [['auto', t('ui.set.auto')], ['nl', 'Nederlands'], ['en', 'English'], ['de', 'Deutsch']], t('ui.set.language'))))),
+  main.replaceChildren(group(t('ui.g.look'), await themePicker()), group(null, card(row(t('ui.set.language'), null, control('node.language', [['auto', t('ui.set.auto')], ['nl', 'Nederlands'], ['en', 'English'], ['de', 'Deutsch']], t('ui.set.language'))), line(['node.update_check', 'update', 'bool', 1]))),
     ...layout().flatMap(([g, ...rows]) => [group(t(g), card(rows.map(line))), g === 'ui.g.traffic' && group(t('gw.title'), gw)].filter(Boolean)), group(t('ui.g.agents'), agents), saved);
   if (view === 'backup') saved.scrollIntoView({ block: 'center' });
 }

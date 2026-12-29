@@ -203,8 +203,20 @@ dwaalspoor-vpn restart
 | `storage.audit_days` | `365` | How long the [audit log](agents.md#the-audit-log) is kept. 0 is forever |
 | `mcp.scopes` | everything except `fetch` | What [AI agents](agents.md#scopes) may do |
 | `network.psk` | empty | Shared secret: turns it into a closed network. Take at least 20 random characters, because whoever one of you connects to can try to guess it |
+| `node.update_check` | `true` | Look for [new versions](#new-versions) once a day. Works at once |
 | `node.language` | `en` | `en`, `nl` or `de`. `auto` follows your system or browser. For one command: `--lang nl` or `DWAALSPOOR_LANG=nl` |
 | `network.lan_discovery` | `false` | Find nodes on your own network |
+
+## New versions
+
+Once a day the node asks GitHub for the number of the newest release. Is there a newer one than yours? Then the GUI, `dwaalspoor-vpn status` and the log say so. It downloads and installs nothing: you decide, and you can [check the download](releases.md#checking-a-download) first.
+
+GitHub learns that somebody asks about this program. If your network has a [public exit](exit.md), the question goes through it. Otherwise it goes like the traffic of your other programs, and in `split` mode GitHub then sees your IP address. You do not want that? Switch it off, and look yourself whenever you like:
+
+```sh
+dwaalspoor-vpn config set node.update_check false
+dwaalspoor-vpn version --check
+```
 
 ## Where are the keys?
 
