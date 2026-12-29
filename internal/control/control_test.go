@@ -92,7 +92,9 @@ func TestDoor(t *testing.T) {
 	var r struct{ URL string }
 	json.Unmarshal([]byte(b), &r)
 	path := r.URL[strings.Index(r.URL, "/login"):]
-	_, _, h := call(t, s, "GET", path, "", nil)
+	_, page, h := call(t, s, "GET", path, "", nil)
+	_, half, _ := strings.Cut(page, `name="half" content="`)
+	half, _, _ = strings.Cut(half, `"`)
 	ck := h.Get("Set-Cookie")
 	if !strings.Contains(ck, "HttpOnly") || !strings.Contains(ck, "SameSite=Strict") {
 		t.Fatal("cookie not protected:", ck)
@@ -101,14 +103,25 @@ func TestDoor(t *testing.T) {
 	if _, _, h = call(t, s, "GET", path, "", nil); h.Get("Set-Cookie") != "" {
 		t.Error("login code works twice")
 	}
-	if c, _, _ := call(t, s, "GET", "/api/status", "", hd{"Cookie": ck}); c != 200 {
-		t.Error("cookie refused", c)
+	if len(half) != 64 {
+		t.Fatal("no second half:", page)
 	}
-	if c, _, _ := call(t, s, "POST", "/api/config", `{"key":"exit.enabled","value":"true"}`, hd{"Cookie": ck}); c != 401 {
-		t.Error("cookie without header may change settings", c)
+	in := hd{"Cookie": ck, "X-Dwaalspoor": half}
+	if c, _, _ := call(t, s, "GET", "/api/status", "", in); c != 200 {
+		t.Error("login refused", c)
 	}
-	if c, b, _ := call(t, s, "POST", "/api/config", `{"key":"storage.keep_days","value":"3"}`, hd{"Cookie": ck, "X-Dwaalspoor": "1"}); c != 200 || !strings.Contains(b, `"restart":false`) {
+	// Every port of this computer gets the cookie. Alone it is worth nothing.
+	for _, h := range []hd{{"Cookie": ck}, {"Cookie": ck, "X-Dwaalspoor": "1"}, {"X-Dwaalspoor": half}} {
+		if c, _, _ := call(t, s, "GET", "/api/status", "", h); c != 401 {
+			t.Error("half a login is enough", c)
+		}
+	}
+	if c, b, _ := call(t, s, "POST", "/api/config", `{"key":"storage.keep_days","value":"3"}`, in); c != 200 || !strings.Contains(b, `"restart":false`) {
 		t.Error("GUI cannot change settings", c, b)
+	}
+	call(t, s, "POST", "/api/logout", "", in)
+	if c, _, _ := call(t, s, "GET", "/api/status", "", in); c != 401 {
+		t.Error("still logged in", c)
 	}
 	if _, _, h := call(t, s, "GET", "/", "", nil); !strings.Contains(h.Get("Content-Security-Policy"), "default-src 'none'") {
 		t.Error("no CSP")
@@ -118,6 +131,63 @@ func TestDoor(t *testing.T) {
 	s.n.Cfg.Control.Listen = "127.0.0.1:" + port
 	if c, _, _ := call(t, s, "POST", "/api/services", `{"name":"x","port":80,"target":"localhost:`+port+`"}`, auth); c == 200 {
 		t.Error("control port was exposed")
+	}
+}
+
+// The server proves that it knows a token, without giving anything away.
+func TestProof(t *testing.T) {
+	s, admin, agent := start(t)
+	nonce := strings.Repeat("ab", 32)
+	for _, tok := range []string{admin, agent} {
+		id, want := Proof(tok, nonce)
+		if c, b, _ := call(t, s, "GET", "/api/proof?id="+id+"&nonce="+nonce, "", nil); c != 200 || b != want {
+			t.Error(c, b)
+		}
+	}
+	id, _ := Proof(newSecret(), nonce)
+	for _, q := range []string{"id=" + id + "&nonce=" + nonce, "id=&nonce=" + nonce, "id=" + id, ""} {
+		if c, _, _ := call(t, s, "GET", "/api/proof?"+q, "", nil); c == 200 {
+			t.Error("a proof for", q)
+		}
+	}
+}
+
+// Who revokes the standard token of agents does not want it back after a restart.
+func TestRevokeDefault(t *testing.T) {
+	s, admin, agent := start(t)
+	auth := hd{"Authorization": "Bearer " + admin}
+	works := func(tok string) bool {
+		c, _, _ := call(t, s, "POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, hd{"Authorization": "Bearer " + tok})
+		return c == 200
+	}
+	again := func() {
+		s.Close()
+		x, err := Serve(s.n, s.dir, func(bool) {}, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s = x
+		t.Cleanup(x.Close)
+	}
+	if again(); !works(agent) {
+		t.Fatal("the token does not work")
+	}
+	if c, b, _ := call(t, s, "DELETE", "/api/tokens/default", "", auth); c != 200 || works(agent) {
+		t.Fatal(c, b)
+	}
+	if again(); works(agent) {
+		t.Fatal("a revoked token works again")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, AgentFile)); err == nil {
+		t.Error("the file is still there")
+	}
+	c, b, _ := call(t, s, "POST", "/api/tokens", `{"name":"default"}`, auth)
+	var r struct{ Token string }
+	if json.Unmarshal([]byte(b), &r); c != 200 || !works(r.Token) {
+		t.Fatal("no way back", c, b)
+	}
+	if again(); !works(r.Token) {
+		t.Fatal("the new token is gone after a restart")
 	}
 }
 
@@ -135,7 +205,7 @@ func TestAgentLimits(t *testing.T) {
 	if b := ask("tools/call", `{"name":"fetch","arguments":{"url":"http://x.dwaalspoor/"}}`); !strings.Contains(b, "no permission") {
 		t.Fatal(b)
 	}
-	if b := ask("tools/call", `{"name":"status"}`); !strings.Contains(b, "structuredContent") {
+	if b := ask("tools/call", `{"name":"status"}`); !strings.Contains(b, "structuredContent") || strings.Contains(b, s.n.Status().Router) || !strings.Contains(b, s.n.Status().Address) {
 		t.Fatal(b)
 	}
 	bad := map[string]string{
@@ -244,7 +314,8 @@ func TestAgentManages(t *testing.T) {
 	}
 
 	// What it may never do.
-	for _, a := range []string{`{"key":"mcp.scopes","value":"status,fetch,manage"}`, `{"key":"storage.audit_days","value":"1"}`, `{"key":"control.listen","value":"127.0.0.1:1"}`, `{"key":"network.psk","value":"mine-now"}`} {
+	for _, a := range []string{`{"key":"network.min_nodes","value":"1"}`, `{"key":"network.seeds","value":""}`, `{"key":"tunnels.outbound_hops","value":"0"}`, `{"key":"exit.enabled","value":"true"}`, `{"key":"vpn.dns_upstream","value":"6.6.6.6:53"}`,
+		`{"key":"mcp.scopes","value":"status,fetch,manage"}`, `{"key":"storage.audit_days","value":"1"}`, `{"key":"control.listen","value":"127.0.0.1:1"}`, `{"key":"network.psk","value":"mine-now"}`} {
 		if ok, b := use("setting_change", a); ok {
 			t.Error("agent changed", a, b)
 		}

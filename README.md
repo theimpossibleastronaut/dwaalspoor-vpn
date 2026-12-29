@@ -28,7 +28,7 @@ One binary is client, relay, server, seed, GUI and toolbox at once. Written in G
 - **Made for bad connections**: a download survives failing relays, a sleeping laptop and a change of network.
 - **No connection rather than false security**: with fewer than 4 other nodes it stops with a clear error, unless you accept a small network.
 - **GUI, CLI and help** in English by default, also in Dutch and German, with [themes](docs/themes.md). Logs are in English.
-- **MCP server** for AI agents: they can do almost everything, and every action is in an audit log that an agent cannot erase.
+- **MCP server** for AI agents: they can do almost everything except make you less anonymous, and every action is in an audit log that an agent cannot erase.
 - **Backup** of your address, name and settings in one encrypted file.
 - **Network integrity** on the dashboard: do packets come back whole, are the nodes well spread, is anyone cheating?
 

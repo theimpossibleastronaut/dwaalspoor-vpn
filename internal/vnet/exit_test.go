@@ -115,3 +115,47 @@ func TestRoom(t *testing.T) {
 		t.Fatal("places got lost")
 	}
 }
+
+// A client that keeps changing its address stays one client.
+func TestExitOneGuest(t *testing.T) {
+	cfg, _ := config.Load(t.TempDir())
+	cfg.Exit.MaxFlows = 10
+	e := &exitNode{n: &Net{o: Options{Cfg: cfg}}, alias: map[aliasKey]netip.Addr{}, back: map[netip.Addr]*aliasRef{}, who: map[ident.Hash]*guest{}, live: map[*live]bool{}}
+	flows, places, now := 0, 0, time.Now().Unix()
+	for i := range 100 {
+		a, ok := e.place(aliasKey{ident.Hash{1}, netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}), false}, nil, now)
+		if !ok {
+			continue
+		}
+		places++
+		for range 10 {
+			if _, ok := e.claim(a); ok {
+				flows++
+			}
+		}
+	}
+	if places != maxPerGuest || flows != 10 {
+		t.Errorf("one client has %d addresses and %d flows", places, flows)
+	}
+	a, ok := e.place(aliasKey{ident.Hash{2}, TUN4, false}, nil, now)
+	release, ok2 := e.claim(a)
+	if !ok || !ok2 {
+		t.Fatal("no place for somebody else")
+	}
+	for range 2 {
+		for _, r := range e.back {
+			r.last = 0
+		}
+		e.sweep()
+		if e.who[ident.Hash{2}] != nil && release == nil || len(e.back) != 0 {
+			t.Fatal("not cleaned up", e.who)
+		}
+		if release != nil {
+			release()
+			release = nil
+		}
+	}
+	if e.who[ident.Hash{1}] == nil { // its flows are still open
+		t.Fatal("forgot a client with open connections")
+	}
+}

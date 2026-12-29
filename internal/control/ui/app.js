@@ -20,7 +20,7 @@ function h(tag, attrs, ...kids) {
 }
 
 async function api(path, method = 'GET', data) {
-  const r = await fetch('/api/' + path, { method, headers: { 'X-Dwaalspoor': '1' }, body: data && JSON.stringify(data) });
+  const r = await fetch('/api/' + path, { method, headers: { 'X-Dwaalspoor': Theme.get('half', '') }, body: data && JSON.stringify(data) });
   if (r.status === 401) { stop(); main.replaceChildren(h('div', { className: 'card empty' }, t('ui.login'))); throw null; }
   const j = await r.json();
   if (!r.ok) throw new Error(j.error);
@@ -666,4 +666,5 @@ function show() {
   pages[cur][0](place()[1]);
 }
 addEventListener('hashchange', show);
-language().then(() => { show(); pulse(); beat = setInterval(pulse, 1000); });
+$('logout').addEventListener('click', attempt(async () => { await api('logout', 'POST'); location.reload(); }));
+language().then(() => { $('logout').textContent = t('ui.logout'); show(); pulse(); beat = setInterval(pulse, 1000); });

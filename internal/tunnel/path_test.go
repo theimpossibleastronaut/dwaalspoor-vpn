@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"dwaalspoor-vpn/internal/cryptox"
 	"dwaalspoor-vpn/internal/ident"
 	"dwaalspoor-vpn/internal/link"
 	"dwaalspoor-vpn/internal/logx"
@@ -43,10 +44,18 @@ func (c *crowd) add(version string, caps uint16, addrs ...string) ident.Hash {
 		i.Addrs = append(i.Addrs, netip.MustParseAddrPort(a))
 	}
 	i.Sign(k)
-	if err := c.db.AddRouter(i, true); err != nil {
+	if err := c.db.AddRouter(i, met(i)); err != nil {
 		c.t.Fatal(err)
 	}
 	return k.Hash
+}
+
+// met is where a router comes from: its first address.
+func met(i *wire.RouterInfo) netip.Addr {
+	if len(i.Addrs) == 0 {
+		return netip.Addr{}
+	}
+	return i.Addrs[0].Addr()
 }
 
 const v4, v6 = wire.CapIPv4, wire.CapIPv6
@@ -140,10 +149,10 @@ func TestSmallNetworkPaths(t *testing.T) {
 		}
 		seen := map[string]bool{}
 		for _, r := range p {
-			if seen[netdb.RangeOf(r)] {
+			if seen[c.db.Range(r)] {
 				t.Fatal("two relays of one owner in a tunnel")
 			}
-			seen[netdb.RangeOf(r)] = true
+			seen[c.db.Range(r)] = true
 		}
 		return len(p)
 	}
@@ -176,5 +185,64 @@ func TestLaptopAsEntrance(t *testing.T) {
 	c.m.SetMinNodes(4)
 	if _, err := c.m.choosePath(true, 1); err == nil {
 		t.Fatal("a laptop became entrance in a normal network")
+	}
+}
+
+// Whoever makes our entry relays fail does not get to see one random router after
+// the other: the next ones are just as fixed, and there is an end to it.
+func TestGuardsStay(t *testing.T) {
+	c := newCrowd(t, "ipv4", 3)
+	for i := range 40 {
+		c.add("0.2.0", v4, netip.AddrPortFrom(netip.AddrFrom4([4]byte{5, byte(i), 0, 1}), 1).String())
+	}
+	first := map[ident.Hash]bool{}
+	for range 100 {
+		p, err := c.m.choosePath(false, 3)
+		if err != nil {
+			break
+		}
+		first[p[0].Hash()] = true
+	}
+	if len(first) != 3 {
+		t.Fatal("not three entry relays:", len(first))
+	}
+	for h := range first {
+		c.db.Avoid(h)
+	}
+	for i := range 100 {
+		p, err := c.m.choosePath(i%2 == 0, 3)
+		if err != nil {
+			if len(first) < 8 {
+				t.Fatal(err)
+			}
+			return
+		}
+		if first[p[0].Hash()] = true; i%10 == 0 {
+			c.db.Avoid(p[0].Hash())
+		}
+	}
+	if len(first) > 8 {
+		t.Fatal("an attacker sees this many entry relays:", len(first))
+	}
+}
+
+// Work for a place in a relay cannot be done long in advance.
+func TestChallenge(t *testing.T) {
+	var d challenge
+	seed, relay := make([]byte, 32), ident.Hash{1}
+	n, err := cryptox.Hashcash(t.Context(), workFor(relay, seed, [8]byte(d.now())), 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := d.work(relay, seed, n); w < 12 {
+		t.Fatal("real work does not count:", w)
+	}
+	d.at = d.at.Add(-priceAge)
+	if w := d.work(relay, seed, n); w < 12 {
+		t.Fatal("work for the challenge before this one does not count:", w)
+	}
+	d.at = d.at.Add(-priceAge)
+	if w := d.work(relay, seed, n); w >= 12 {
+		t.Fatal("work from long ago still counts:", w)
 	}
 }

@@ -19,6 +19,9 @@ func cmdInstall() *cobra.Command {
 		if exe, err = filepath.EvalSymlinks(exe); err != nil {
 			return err
 		}
+		if err := safeToRun(exe); err != nil {
+			return err
+		}
 		if err := secureDir(dir); err != nil {
 			return err
 		}

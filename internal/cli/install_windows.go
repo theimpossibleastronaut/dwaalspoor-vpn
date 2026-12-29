@@ -2,33 +2,144 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"time"
+	"unsafe"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
 const serviceName = "dwaalspoor-vpn"
 
-// secureDir removes inherited rights: by default every user may read ProgramData.
+const (
+	sidSystem = "S-1-5-18"
+	sidAdmins = "S-1-5-32-544"
+	// TrustedInstaller owns Windows itself.
+	sidInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+)
+
+const security = windows.OWNER_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION
+
+// secureDir makes the data directory, for the system, the administrators and the
+// current user only. By default every user may read ProgramData, and make
+// directories in it: whoever made ours before us would own it, and with that all
+// that comes in it.
 func secureDir(d string) error {
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return err
 	}
-	a := []string{d, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"}
-	if u, err := user.Current(); err == nil {
-		a = append(a, "*"+u.Uid+":(OI)(CI)F")
+	if i, err := os.Lstat(d); err != nil {
+		return err
+	} else if i.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return errors.New(T("msg.foreigndir", d))
 	}
-	out, err := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "icacls.exe"), a...).CombinedOutput()
+	me, err := user.Current()
 	if err != nil {
-		return fmt.Errorf("cannot protect %s: %s", d, out)
+		return err
+	}
+	sd, err := windows.GetNamedSecurityInfo(d, windows.SE_FILE_OBJECT, security)
+	if err != nil {
+		return err
+	}
+	o, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	owner, admin := o.String(), windows.GetCurrentProcessToken().IsElevated()
+	if owner != sidSystem && owner != sidAdmins && owner != me.Uid {
+		return errors.New(T("msg.foreigndir", d))
+	}
+	who := []string{sidSystem, sidAdmins}
+	if me.Uid == sidSystem {
+		// The service leaves the rights as "install" made them: with those, the user
+		// who did that can use the CLI without being administrator.
+		if c, _, err := sd.Control(); err == nil && c&windows.SE_DACL_PROTECTED != 0 {
+			return nil
+		}
+	} else {
+		who = append(who, me.Uid)
+	}
+	acl := "D:P"
+	for _, s := range who {
+		acl += "(A;OICI;FA;;;" + s + ")"
+	}
+	n, err := windows.SecurityDescriptorFromString(acl)
+	if err != nil {
+		return err
+	}
+	list, _, err := n.DACL()
+	if err != nil {
+		return err
+	}
+	what, to := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION), (*windows.SID)(nil)
+	if admin && owner == me.Uid && me.Uid != sidSystem { // then the service recognises it as well
+		if to, err = windows.StringToSid(sidAdmins); err != nil {
+			return err
+		}
+		what |= windows.OWNER_SECURITY_INFORMATION
+	}
+	if err := windows.SetNamedSecurityInfo(d, windows.SE_FILE_OBJECT, what, to, nil, list, nil); err != nil {
+		return fmt.Errorf("cannot protect %s: %w", d, err)
 	}
 	return nil
+}
+
+// safeToRun refuses to install a service that somebody else can replace: Windows
+// runs it as the system, at every start. The driver library is loaded from the
+// same directory.
+func safeToRun(exe string) error {
+	for _, p := range []string{exe, filepath.Dir(exe)} {
+		ok, err := onlyAdmins(p)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New(T("msg.unsafe", p, `C:\Program Files\dwaalspoor-vpn`))
+		}
+	}
+	return nil
+}
+
+// onlyAdmins tells whether only administrators can change a file or directory.
+func onlyAdmins(p string) (bool, error) {
+	sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, security)
+	if err != nil {
+		return false, err
+	}
+	o, _, err := sd.Owner()
+	if err != nil {
+		return false, err
+	}
+	trusted := []string{sidSystem, sidAdmins, sidInstaller}
+	if !slices.Contains(trusted, o.String()) {
+		return false, nil
+	}
+	list, _, err := sd.DACL()
+	if err != nil || list == nil { // no list: everyone may do everything
+		return false, err
+	}
+	const change = windows.GENERIC_ALL | windows.GENERIC_WRITE | windows.WRITE_DAC | windows.WRITE_OWNER | windows.DELETE |
+		windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | 0x40 // the last one: delete what is in a directory
+	for i := range uint32(list.AceCount) {
+		var a *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(list, i, &a); err != nil {
+			return false, err
+		}
+		if a.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || a.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 || a.Mask&change == 0 {
+			continue
+		}
+		if s := (*windows.SID)(unsafe.Pointer(&a.SidStart)).String(); !slices.Contains(trusted, s) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func shareWithGroup(string) {}

@@ -38,6 +38,7 @@ The passphrase comes from standard input and not from the command line, because 
 - **Do not keep the passphrase next to the backup.** Together they are you.
 - **Passphrase lost is backup lost.** There is no back door.
 - **All settings come along**, including those that belong to a computer. If you move from Linux to Windows, check `vpn.adapter`, `vpn.interface` and the addresses of your services.
+- **A backup does not widen the rights of agents.** What you took away since then (`mcp.enabled`, `mcp.scopes`) stays away. On a new computer you get what is in the backup.
 - **An old backup is usually good enough.** Your keys do not change. New services and names in your address book are of course not in it.
 
 ## How it is encrypted

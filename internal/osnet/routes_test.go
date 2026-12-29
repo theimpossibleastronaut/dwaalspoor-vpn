@@ -27,6 +27,20 @@ func TestLayers(t *testing.T) {
 			t.Errorf("%s: %d tunnel routes /%d, %d guard routes /%d", a, n1, b1, n2, b2)
 		}
 	}
+	for _, a := range []string{"198.18.77.53", "198.19.255.1"} {
+		ip := netip.MustParseAddr(a)
+		in := func(l []netip.Prefix) (bits int) {
+			for _, p := range l {
+				if p.Contains(ip) {
+					bits = max(bits, p.Bits())
+				}
+			}
+			return
+		}
+		if tunnel, guard := in(overlayNets), in(guardNets(false)); guard == 0 || tunnel <= guard {
+			t.Errorf("%s: tunnel route /%d, guard route /%d", a, tunnel, guard)
+		}
+	}
 	if s := strings.Join(guardRoute("add", g4[1]), " "); s != "-n add -inet -net 128.0.0.0/1 127.0.0.1 -reject" {
 		t.Error(s)
 	}

@@ -18,6 +18,11 @@ Always start with `dwaalspoor-vpn status` and `dwaalspoor-vpn logs --level warn`
 | Browser searches for `marty.dwaalspoor` instead of opening it | The browser does not know the TLD | Type `http://` in front. Firefox: set `browser.fixup.domainsuffixwhitelist.dwaalspoor` to `true` |
 | `curl` works, the browser does not | The browser uses its own DNS (DNS over HTTPS) | Switch that off, or make an exception for `dwaalspoor` |
 | `.dwaalspoor` works for a moment and then stops | NetworkManager or `resolvd` overwrites `/etc/resolv.conf` | Use systemd-resolved, see [Installation](installation.md) |
+| `cannot prove that it is your node` | You updated the program and the old node is still running, or something else took the port of the node | Restart the service. If that does not help: `ss -ltnp` shows who listens on port 7657 |
+| `belongs to another user of this computer` | The data directory was made by somebody else, who could then read the keys | Look at what is in it and remove it. On Windows, when you made it yourself without administrator rights: run `install` once as administrator |
+| `can be changed by others than the administrator` | `install` found the program in a place where other users can replace it | Put it in `/usr/local/bin` or `C:\Program Files\dwaalspoor-vpn` and run `install` from there |
+| `it says that it is in another network` | A router announces an address in one network and connects from another. The node looks for it at the announced address | Do nothing. Is it your own node, with two internet connections? Then set `listen.bind` |
+| A name that used to work gives no address in `full` mode | It points to a private address. Websites could use that to reach your devices | Use the IP address |
 | No internet after a crash | The kill switch is doing its job | `sudo dwaalspoor-vpn cleanup` |
 | `mode full`, and no internet | There is no public exit in your network | `dwaalspoor-vpn mode` shows them. None? Use [your own node](exit.md#your-own-node-as-an-exit), or go back with `mode split` |
 | Leak test: there is a leak | Another VPN, or a rule that goes before ours | Switch the other VPN off. On Linux `ip rule` shows what has priority |

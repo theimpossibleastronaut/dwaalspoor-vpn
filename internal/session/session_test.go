@@ -2,8 +2,10 @@ package session
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math/rand/v2"
 	"testing"
+	"time"
 
 	"dwaalspoor-vpn/internal/cryptox"
 	"dwaalspoor-vpn/internal/ident"
@@ -45,9 +47,15 @@ func TestFragments(t *testing.T) {
 	}
 	rand.Shuffle(len(fr), func(i, j int) { fr[i], fr[j] = fr[j], fr[i] })
 	var a Assembler
+	junk, _ := Fragments(cryptox.Random(3000))
+	loose := func(n int) {
+		for range n {
+			binary.BigEndian.PutUint64(junk[0][1:], rand.Uint64())
+			a.Add(junk[0])
+		}
+	}
 	for i := range 500 { // junk must not break it
-		j, _ := Fragments(cryptox.Random(3000))
-		a.Add(j[0])
+		loose(300)
 		if i < len(fr)-1 {
 			a.Add(fr[i])
 			a.Add(fr[i])
@@ -58,8 +66,61 @@ func TestFragments(t *testing.T) {
 			}
 		}
 	}
-	if len(a.m) > maxPartials {
-		t.Fatal("no memory limit")
+	loose(3 * maxHeld)
+	if a.held > maxHeld || len(a.m) > maxHeld || len(a.order) > maxHeld {
+		t.Fatal("no memory limit", a.held, len(a.m), len(a.order))
+	}
+	for range 3 * maxHeld { // what is finished takes no room
+		m, _ := Fragments([]byte{1})
+		if len(a.Add(m[0])) != 1 {
+			t.Fatal("a short message got lost")
+		}
+	}
+	if a.held > maxHeld || len(a.order) > 2*maxHeld {
+		t.Fatal("finished messages take room", a.held, len(a.order))
+	}
+	if a.Add(nil) != nil || a.Add(junk[0][:20]) != nil {
+		t.Fatal("took half a packet")
+	}
+}
+
+// One puzzle is good for one handshake, whatever comes behind the header.
+func TestOnePuzzle(t *testing.T) {
+	ep := &Endpoint{Keys: ident.NewDest()}
+	ep.init()
+	hdr := cryptox.Random(4 + 8 + cryptox.KEMPublicSize + cryptox.KEMCipherSize)
+	binary.BigEndian.PutUint32(hdr, uint32(time.Now().Unix()/bucketSize))
+	for bits := range 3 { // also with more work for the same header
+		nonce, err := cryptox.Hashcash(t.Context(), puzzle(ep.Keys.Hash, hdr), PowBits+bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 200 {
+			m := append(binary.BigEndian.AppendUint64([]byte{msgInit}, nonce), hdr...)
+			ep.handleInit(append(m, cryptox.Random(100)...))
+		}
+	}
+	if len(ep.seen) != 1 || !ep.accept.Allow(190) {
+		t.Fatal("one puzzle paid for more than one handshake:", len(ep.seen))
+	}
+}
+
+// A recorded handshake does not take the place of a session that works.
+func TestProveFirst(t *testing.T) {
+	ep := &Endpoint{}
+	ep.init()
+	h := ident.NewDest().Hash
+	works, replay := &Session{ep: ep, Remote: h, recvSID: 1}, &Session{ep: ep, Remote: h, recvSID: 2}
+	works.heard.Store(true)
+	works.held = []queued{{KindIP, []byte{1}}}
+	ep.install(works)
+	ep.install(replay)
+	if ep.peers[h] != works || ep.bySID[2] != replay {
+		t.Fatal("a session that nobody answers in took over")
+	}
+	ep.current(replay) // what receive does when it hears something
+	if ep.peers[h] != replay || len(replay.held) != 1 || len(works.held) != 0 {
+		t.Fatal("the new session did not take over")
 	}
 }
 

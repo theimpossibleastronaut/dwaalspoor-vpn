@@ -63,22 +63,30 @@ func hostRoute(a netip.Addr, op string) {
 }
 
 func defaultGateway(v4 bool) string {
-	out, _ := exec.Command("netstat", "-rn", "-f", fam(v4)[1:]).Output()
+	out, _ := exec.Command(tool("netstat"), "-rn", "-f", fam(v4)[1:]).Output()
 	return gatewayFrom(string(out))
 }
 
 // guard sets or removes the kill switch, see routes.go.
-func guard(op string, v6 bool) (err error) {
-	g4, g6 := split(1)
-	if v6 {
-		g4 = append(g4, g6...)
-	}
-	for _, p := range g4 {
-		if e := run("route", guardRoute(op, p)...); e != nil && op == "add" && p.Addr().Is4() && !strings.Contains(e.Error(), "exist") {
+func guard(op string, full bool) (err error) {
+	for _, p := range guardNets(full) {
+		if p.Addr().Is6() && !hasIPv6() {
+			continue
+		}
+		if e := run("route", guardRoute(op, p)...); e != nil && op == "add" && !strings.Contains(e.Error(), "exist") {
 			err = e // "File exists": still there from before a crash or a restart
 		}
 	}
 	return
+}
+
+// hasIPv6 is false when the kernel was built without it.
+func hasIPv6() bool {
+	fd, err := unix.Socket(unix.AF_INET6, unix.SOCK_DGRAM, 0)
+	if err == nil {
+		unix.Close(fd)
+	}
+	return !errors.Is(err, unix.EAFNOSUPPORT) && !errors.Is(err, unix.EPROTONOSUPPORT)
 }
 
 // device adds the 4-byte address family header that BSD expects.
@@ -128,7 +136,8 @@ func Up(s Setup) (*Interface, error) {
 		{"ifconfig", s.Name, "mtu", fmt.Sprint(MTU)},
 		{"ifconfig", s.Name, "inet", vnet.TUN4.String(), vnet.DNS4.String(), "netmask", "255.255.255.255"},
 		{"ifconfig", s.Name, "up"},
-		{"route", "-n", "add", "-inet", "198.18.0.0/15", vnet.DNS4.String()},
+		{"route", "-n", "add", "-inet", "-net", overlayNets[0].String(), vnet.DNS4.String()},
+		{"route", "-n", "add", "-inet", "-net", overlayNets[1].String(), vnet.DNS4.String()},
 	} {
 		if err := run(c[0], c[1:]...); err != nil {
 			return fail(err)
@@ -150,19 +159,19 @@ func Up(s Setup) (*Interface, error) {
 			bypass.on = false
 			bypass.Unlock()
 		})
-		// The kill switch first, then the tunnel over it. Refused is also right for
-		// IPv6 when our interface has none.
-		if s.KillSwitch {
-			if err := guard("add", true); err != nil {
-				return fail(fmt.Errorf("kill switch: %w", err))
-			}
-			i.Guarded = true
-			i.onClose(func() {
-				if !i.Hold {
-					guard("delete", true)
-				}
-			})
+	}
+	// The kill switch first, then the tunnel over it. Refused is also right for
+	// IPv6 when our interface has none.
+	if err := guard("add", s.Full && s.KillSwitch); err != nil {
+		return fail(fmt.Errorf("kill switch: %w", err))
+	}
+	i.Guarded = s.Full && s.KillSwitch
+	i.onClose(func() {
+		if !i.Hold {
+			guard("delete", true)
 		}
+	})
+	if s.Full {
 		t4, t6 := split(2)
 		for _, p := range t4 {
 			if err := run("route", "-n", "add", "-inet", "-net", p.String(), vnet.DNS4.String()); err != nil {
@@ -170,8 +179,11 @@ func Up(s Setup) (*Interface, error) {
 			}
 		}
 		for _, p := range t6 {
-			if !i.NoIPv6 {
-				run("route", "-n", "add", "-inet6", "-net", p.String(), s.Addr6.String())
+			if i.NoIPv6 {
+				break
+			}
+			if err := run("route", "-n", "add", "-inet6", "-net", p.String(), s.Addr6.String()); err != nil && !s.KillSwitch {
+				return fail(err) // with the kill switch it is refused, without it this would be a leak
 			}
 		}
 	}

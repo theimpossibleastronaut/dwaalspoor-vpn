@@ -87,6 +87,7 @@ type Node struct {
 	reseeded  []string  // seeds from the reseed server
 	reseedAt  time.Time // when to ask again
 	reseedN   int       // failures
+	reseedOK  int       // answers that did not help
 	reseedErr error
 	tested    [2]bool   // was there a link over IPv4, and over IPv6?
 	bridgeAt  time.Time // only used by discover
@@ -94,6 +95,7 @@ type Node struct {
 	kick      chan struct{}
 
 	dhtLimit  *limit.Bucket
+	visits    *limit.Bucket
 	slow      *limit.Keyed[ident.Hash] // requests of one neighbour that cost us a lot
 	handOut   *limit.Bucket            // lists of routers, for all neighbours together
 	handRange *limit.Keyed[string]     // and for one network, or it could take them all
@@ -155,7 +157,7 @@ func (n *Node) keys(name string, make func() *ident.Keys, load func([]byte) (*id
 // Start brings the node up. It returns quickly: tunnels appear in the background.
 func Start(parent context.Context, cfg *config.Config, st *store.Store, log *logx.Logger, seed bool) (*Node, error) {
 	n := &Node{Cfg: cfg, St: st, Log: log, Seed: seed, started: time.Now(), confirmed: map[netip.AddrPort]time.Time{},
-		kick: make(chan struct{}, 1), dhtLimit: limit.NewBucket(400, 800), slow: limit.NewKeyed[ident.Hash](0.5, 20, 20000), handOut: limit.NewBucket(60, 300), handRange: limit.NewKeyed[string](2, 40, 20000), pending: map[uint64]*ask{},
+		kick: make(chan struct{}, 1), dhtLimit: limit.NewBucket(1000, 2000), visits: limit.NewBucket(1, 20), slow: limit.NewKeyed[ident.Hash](0.5, 20, 20000), handOut: limit.NewBucket(60, 300), handRange: limit.NewKeyed[string](2, 40, 20000), pending: map[uint64]*ask{},
 		leases: map[ident.Hash]*cachedLease{}, published: map[ident.Hash]*publication{}, badExit: map[ident.Hash]time.Time{}, changed: map[string]string{}, secret: cryptox.Random(32)}
 	n.ctx, n.stop = context.WithCancel(parent)
 	if err := n.start(cfg, st, log, seed); err != nil {
@@ -202,6 +204,17 @@ func (n *Node) start(cfg *config.Config, st *store.Store, log *logx.Logger, seed
 	n.upnp.Store(cfg.Listen.UPnP)
 	n.DB = netdb.New(n.rk.Hash, n.netID, cfg.Network.PowBits, cfg.Dev.AllowPrivate, st)
 	n.DB.Version = Version
+	n.DB.Known = func(name string) []netdb.Answer {
+		n.mu.Lock()
+		p := n.explore
+		n.mu.Unlock()
+		if p == nil {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(n.ctx, 12*time.Second)
+		defer cancel()
+		return n.DB.LookupBoth(ctx, n.asker(p), netdb.KindName, wire.NameKey(name))
+	}
 	n.sign()
 	maxPeers := 60
 	if cfg.Participate.Enabled {
@@ -228,7 +241,7 @@ func (n *Node) start(cfg *config.Config, st *store.Store, log *logx.Logger, seed
 	n.TM.SetParticipation(cfg.Participate.Enabled, cfg.Participate.Bandwidth, cfg.Participate.MaxTunnels)
 
 	t := cfg.Tunnels
-	pool := func(name string, ep *session.Endpoint, in, out, count int) *tunnel.Pool {
+	pool := func(to **tunnel.Pool, name string, ep *session.Endpoint, in, out, count int) {
 		if b, ok := st.Get("published-" + ep.Keys.Hash.String()); ok && len(b) == 8 {
 			if at := time.Unix(int64(binary.BigEndian.Uint64(b)), 0); at.Before(time.Now().Add(wire.MaxClockSkew)) {
 				ep.PublishAfter(at)
@@ -239,21 +252,23 @@ func (n *Node) start(cfg *config.Config, st *store.Store, log *logx.Logger, seed
 		ep.Run(n.ctx)
 		p := n.TM.NewPool(n.ctx, name, in, out, count, ep.OnPacket, ep.OnLeases)
 		ep.Pool = p
-		return p
+		n.mu.Lock() // the pool runs already, and what it finds is published through the pool
+		*to = p
+		n.mu.Unlock()
 	}
 	n.exp = &session.Endpoint{Keys: n.cliK, OnOther: n.dhtAnswer}
 	n.svc = &session.Endpoint{Keys: n.svcK, Ping: func() bool { return cfg.Node.Ping }}
 	n.cli = &session.Endpoint{Keys: n.cliK, Ping: func() bool { return false }, OnFail: n.exitFailed}
 	for _, ep := range []*session.Endpoint{n.svc, n.cli} {
-		ep.OnLeft = n.forgetLease
+		ep.OnLeft, ep.OnOther = n.forgetLease, n.dhtAnswer
 	}
 	if cfg.Node.Publish && !seed {
 		n.svc.OnLease = n.publishLease
 	}
-	n.explore = pool("explore", n.exp, min(t.InHops, 2), min(t.OutHops, 2), 2)
+	pool(&n.explore, "explore", n.exp, min(t.InHops, 2), min(t.OutHops, 2), 2)
 	if !seed {
-		n.svcP = pool("service", n.svc, t.InHops, t.OutHops, t.Count)
-		n.cliP = pool("client", n.cli, t.InHops, t.OutHops, t.Count)
+		pool(&n.svcP, "service", n.svc, t.InHops, t.OutHops, t.Count)
+		pool(&n.cliP, "client", n.cli, t.InHops, t.OutHops, t.Count)
 	} else {
 		for _, ep := range []*session.Endpoint{n.svc, n.cli} { // not used, but never without a start
 			ep.Log, ep.Resolve, ep.Pool = log, n.leaseSet, n.explore
@@ -261,8 +276,8 @@ func (n *Node) start(cfg *config.Config, st *store.Store, log *logx.Logger, seed
 		}
 	}
 	if n.exitK != nil {
-		n.exit = &session.Endpoint{Keys: n.exitK, OnLease: n.publishLease, Ping: func() bool { return true }}
-		n.exitP = pool("exit", n.exit, cfg.Exit.Hops, cfg.Exit.Hops, max(2, t.Count))
+		n.exit = &session.Endpoint{Keys: n.exitK, OnLease: n.publishLease, OnOther: n.dhtAnswer, Ping: func() bool { return true }}
+		pool(&n.exitP, "exit", n.exit, cfg.Exit.Hops, cfg.Exit.Hops, max(2, t.Count))
 	}
 	n.Net, err = vnet.New(n.ctx, vnet.Options{Cfg: cfg, Log: log, Client: n.cli, Svc: n.svc, Exit: n.exit, Resolve: n.Resolve,
 		ResolveAddr: n.resolveAddr, PickExit: n.PickExit, Dialer: osnet.Control, Check: n.Check, Self: n.isSelf})
@@ -303,6 +318,16 @@ func (n *Node) start(cfg *config.Config, st *store.Store, log *logx.Logger, seed
 		for _, x := range cfg.LAN.Reach { // checked in vnet.New
 			r, _ := config.ParseReach(x)
 			up.Reach = append(up.Reach, r.As)
+		}
+		for _, l := range osnet.LANs(cfg.VPN.Interface, nil) {
+			for _, r := range up.Reach {
+				if r.Overlaps(l.Net) {
+					log.Warn("tun", "you are in %s yourself, so lan.reach for %s does not work there. Give it another address: see docs/home-network.md", l.Net, r)
+				}
+			}
+		}
+		if up.Full && !osnet.Marks {
+			log.Warn("tun", "on this system every program can reach the nodes we are connected to around the tunnel, and so can a hostile network: see docs/exit.md")
 		}
 		for _, l := range n.gateway {
 			up.Forward = append(up.Forward, l.Name)
@@ -611,7 +636,11 @@ func (n *Node) PeerUp(p *link.Peer) error {
 		return errors.New("banned")
 	}
 	if i := p.Info(); i.Has(wire.CapRelay) {
-		if err := n.DB.AddRouter(i, true); err != nil {
+		if !n.Cfg.Dev.AllowPrivate && netdb.Strange(i, p.Remote.Addr()) {
+			n.visit(i)
+			return errors.New("it says that it is in another network")
+		}
+		if err := n.DB.AddRouter(i, p.Remote.Addr()); err != nil {
 			return err
 		}
 	}
@@ -632,6 +661,22 @@ func (n *Node) PeerUp(p *link.Peer) error {
 		n.Kick()
 	}
 	return nil
+}
+
+// visit looks whether a router is where it says it is. When it is, that gives us
+// the link that we refused before. A router that gives a false address gets no
+// links, so with one computer nobody can seem to be in many networks.
+func (n *Node) visit(i *wire.RouterInfo) {
+	if !n.tmUp.Load() || !n.visits.Allow(1) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(n.ctx, 10*time.Second)
+		defer cancel()
+		if _, err := n.Link.Connect(ctx, link.Target{Hash: i.Hash(), Addrs: i.Addrs}); err != nil && ctx.Err() == nil {
+			n.DB.Touch(i.Hash(), false)
+		}
+	}()
 }
 
 func (n *Node) PeerDown(p *link.Peer) {
@@ -689,9 +734,12 @@ func (n *Node) Request(ctx context.Context, p *link.Peer, typ byte, b []byte) ([
 		if err != nil || i.Hash() != p.Hash { // only about yourself
 			return nil, link.ErrRefused
 		}
+		if i.Has(wire.CapRelay) && !n.Cfg.Dev.AllowPrivate && netdb.Strange(i, p.Remote.Addr()) {
+			return nil, link.ErrRefused
+		}
 		p.SetInfo(i)
 		if i.Has(wire.CapRelay) {
-			return nil, n.DB.AddRouter(i, true)
+			return nil, n.DB.AddRouter(i, p.Remote.Addr())
 		}
 		return nil, nil
 	case rpcOpinions:
@@ -715,11 +763,25 @@ func (n *Node) Request(ctx context.Context, p *link.Peer, typ byte, b []byte) ([
 
 const msgDHT = 9
 
-// askDHT sends a sealed question through our exploratory tunnels. The relay at
-// the end of the tunnel cannot read it, the router that answers does not know
-// who asked.
+// askDHT looks something up. That goes through our exploratory tunnels.
 func (n *Node) askDHT(ctx context.Context, to *wire.RouterInfo, msg []byte) ([]byte, error) {
-	if err := n.explore.Ready(ctx); err != nil {
+	return n.askVia(ctx, n.explore, to, msg)
+}
+
+// asker is askDHT for the owner of a destination: everything that has to do with
+// its record goes through its own tunnels. The router that answers sees where the
+// answer goes. Would that be the same entrance as for our questions, it could see
+// what the owner of a service looks for, and which service belongs to which exit.
+func (n *Node) asker(p *tunnel.Pool) netdb.Asker {
+	return func(ctx context.Context, to *wire.RouterInfo, msg []byte) ([]byte, error) {
+		return n.askVia(ctx, p, to, msg)
+	}
+}
+
+// askVia sends a sealed question through one of our tunnels. The relay at the end
+// of the tunnel cannot read it, the router that answers does not know who asked.
+func (n *Node) askVia(ctx context.Context, via *tunnel.Pool, to *wire.RouterInfo, msg []byte) ([]byte, error) {
+	if err := via.Ready(ctx); err != nil {
 		return nil, err
 	}
 	a := &ask{key: cryptox.Random(32), ch: make(chan []byte, 2)}
@@ -733,8 +795,8 @@ func (n *Node) askDHT(ctx context.Context, to *wire.RouterInfo, msg []byte) ([]b
 		n.mu.Unlock()
 	}()
 	for range 3 {
-		l := n.explore.Leases()
-		out := n.explore.Outbound(nil, to.Addrs...)
+		l := via.Leases()
+		out := via.Outbound(nil, to.Addrs...)
 		if len(l) > 0 && out != nil {
 			w := &wire.Writer{}
 			w.Bytes(wire.EncodeLeases(l[rand.IntN(len(l)):][:1])).Raw(a.key).U64(id).Raw(msg)
@@ -818,9 +880,7 @@ func (n *Node) routerPacket(b []byte) {
 		if err != nil {
 			return
 		}
-		for _, f := range fr {
-			n.TM.Deliver(l[0], f)
-		}
+		n.TM.Deliver(l[0], fr...)
 	}()
 }
 
@@ -852,7 +912,11 @@ func (n *Node) flushPublications() {
 		if p.stored == 0 {
 			every = 3 * time.Second
 		}
-		if p.busy || time.Since(p.at) < every {
+		via := n.svcP
+		if n.exitK != nil && id == n.exitK.Hash {
+			via = n.exitP
+		}
+		if via == nil || p.busy || time.Since(p.at) < every { // without a pool: we are still starting
 			continue
 		}
 		p.busy, p.at = true, time.Now()
@@ -860,7 +924,7 @@ func (n *Node) flushPublications() {
 		go func() {
 			ctx, cancel := context.WithTimeout(n.ctx, 25*time.Second)
 			defer cancel()
-			c := n.DB.Store(ctx, n.askDHT, kind, key, rec)
+			c := n.DB.Store(ctx, n.asker(via), kind, key, rec)
 			n.mu.Lock()
 			p.stored, p.busy = c, false
 			current := n.published[id] == p
@@ -967,7 +1031,7 @@ func (n *Node) Resolve(ctx context.Context, s string) (ident.Hash, error) {
 	if err := n.tooSmall(); err != nil { // "not found" would be the wrong story
 		return ident.Hash{}, err
 	}
-	rec, err := n.lookupName(ctx, name)
+	rec, err := n.lookupName(ctx, n.askDHT, name)
 	if err != nil {
 		return ident.Hash{}, err
 	}
@@ -977,10 +1041,10 @@ func (n *Node) Resolve(ctx context.Context, s string) (ident.Hash, error) {
 	return rec.Dest(), nil
 }
 
-func (n *Node) lookupName(ctx context.Context, name string) (*wire.NameRecord, error) {
+func (n *Node) lookupName(ctx context.Context, ask netdb.Asker, name string) (*wire.NameRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	r, err := netdb.Consensus(n.DB.Lookup(ctx, n.askDHT, netdb.KindName, wire.NameKey(name), nil), time.Now())
+	r, err := netdb.Consensus(name, n.DB.Lookup(ctx, ask, netdb.KindName, wire.NameKey(name), nil), time.Now())
 	if errors.Is(err, netdb.ErrDisagree) {
 		n.conflicts.Add(1)
 	}
@@ -991,7 +1055,7 @@ func (n *Node) lookupName(ctx context.Context, name string) (*wire.NameRecord, e
 func (n *Node) recheck(name string, h ident.Hash) {
 	ctx, cancel := context.WithTimeout(n.ctx, 15*time.Second)
 	defer cancel()
-	r, err := n.lookupName(ctx, name)
+	r, err := n.lookupName(ctx, n.askDHT, name)
 	if err != nil {
 		return
 	}
@@ -1025,7 +1089,7 @@ func (n *Node) claimName(ctx context.Context) error {
 		n.setName(n.Cfg.Node.Hostname, "failed", 0)
 		return err
 	}
-	now := time.Now().Truncate(time.Second)
+	now, ask := time.Now().Truncate(time.Second), n.asker(n.svcP)
 	var rec *wire.NameRecord
 	if b, ok := n.St.Get("name-record"); ok {
 		if r, err := wire.DecodeNameRecord(b, now); err == nil && r.Name == name && r.Dest() == n.svcK.Hash {
@@ -1034,7 +1098,7 @@ func (n *Node) claimName(ctx context.Context) error {
 	}
 	if rec == nil {
 		n.setName(name, "working", 0)
-		if r, err := n.lookupName(ctx, name); err == nil && r.Dest() != n.svcK.Hash {
+		if r, err := n.lookupName(ctx, ask, name); err == nil && r.Dest() != n.svcK.Hash {
 			n.setName(name, "taken", 0)
 			return fmt.Errorf("the name %s is already taken", name)
 		}
@@ -1050,16 +1114,21 @@ func (n *Node) claimName(ctx context.Context) error {
 	}
 	n.St.Put("name-record", rec.Encode())
 	key := wire.NameKey(name)
-	copies := n.DB.Store(ctx, n.askDHT, netdb.KindName, key, rec.Encode())
+	copies := n.DB.Store(ctx, ask, netdb.KindName, key, rec.Encode())
 	if copies == 0 {
 		n.setName(name, "failed", 0)
 		return errors.New("name not stored yet")
 	}
-	if r, err := n.lookupName(ctx, name); err == nil && r.Dest() != n.svcK.Hash {
+	r, err := n.lookupName(ctx, ask, name)
+	if err == nil && r.Dest() != n.svcK.Hash {
 		n.setName(name, "taken", copies)
 		return fmt.Errorf("the name %s is already taken", name)
 	}
 	n.publish(key, netdb.KindName, key, rec.Encode())
+	if err != nil { // we do not know enough routers yet, but each time we meet more of those that visitors ask
+		n.setName(name, "working", copies)
+		return fmt.Errorf("the name %s cannot be found yet: %w", name, err)
+	}
 	n.setName(name, "active", copies)
 	return nil
 }

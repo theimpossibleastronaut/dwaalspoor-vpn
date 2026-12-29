@@ -37,10 +37,16 @@ type Entry struct {
 	Seen   time.Time
 	Probed time.Time
 	dirty  bool
+	met    [2]string // the networks that it had a link with us from, IPv4 and IPv6
 }
 
 type DB struct {
 	Version string // ours, set before use
+
+	// Known asks the other routers who has a name. Set before use. Without it, a
+	// name belongs to whoever tells us first.
+	Known func(name string) []Answer
+
 	mu      sync.RWMutex
 	self    ident.Hash
 	netID   [8]byte
@@ -51,7 +57,10 @@ type DB struct {
 	drop    [][]byte
 	leases  shelf[*wire.LeaseSet]
 	names   shelf[*wire.NameRecord]
-	verify  *limit.Bucket // new routers
+	verify  *limit.Bucket // new routers that we hear about
+	door    *limit.Bucket // and those that come to us: hearsay must not keep them out
+	vouch   *limit.Bucket // names that we look up before we keep them
+	asking  map[ident.Hash]*wire.NameRecord
 	puts    *limit.Bucket // records for the DHT
 	down    map[ident.Hash]*outage
 
@@ -72,7 +81,8 @@ type outage struct {
 func New(self ident.Hash, netID [8]byte, powBits int, allowPrivate bool, db *store.Store) *DB {
 	d := &DB{self: self, netID: netID, powBits: powBits, private: allowPrivate, db: db,
 		routers: map[ident.Hash]*Entry{}, leases: newShelf[*wire.LeaseSet](maxLeases, 30*time.Minute), names: newShelf[*wire.NameRecord](maxNames, 24*time.Hour),
-		verify: limit.NewBucket(40, 400), puts: limit.NewBucket(200, 600), down: map[ident.Hash]*outage{}}
+		verify: limit.NewBucket(40, 400), door: limit.NewBucket(20, 200), vouch: limit.NewBucket(1, 60), asking: map[ident.Hash]*wire.NameRecord{},
+		puts: limit.NewBucket(500, 1500), down: map[ident.Hash]*outage{}}
 	now := time.Now()
 	db.Routers(func(r store.RouterRow) {
 		// Reputation is kept even when the RouterInfo itself is too old.
@@ -119,9 +129,10 @@ func fresh(i *wire.RouterInfo, now time.Time) bool {
 }
 
 // AddRouter validates a RouterInfo and stores it. The signature was checked by
-// the decoder already.
-func (d *DB) AddRouter(i *wire.RouterInfo, direct bool) error {
-	now := time.Now()
+// the decoder already. met is the address that we have a link with, or nothing
+// when others told us about this router.
+func (d *DB) AddRouter(i *wire.RouterInfo, met netip.Addr) error {
+	now, direct := time.Now(), met.IsValid()
 	h := i.Hash()
 	if h == d.self {
 		return nil
@@ -134,7 +145,11 @@ func (d *DB) AddRouter(i *wire.RouterInfo, direct bool) error {
 	d.mu.RUnlock()
 	if e == nil {
 		// Memory-hard to create, cheap to check, and checked at a limited rate.
-		if !d.verify.Allow(1) || !cryptox.CheckIdentity(h[:], i.PowNonce, d.powBits) {
+		b := d.verify
+		if direct {
+			b = d.door
+		}
+		if !b.Allow(1) || !cryptox.CheckIdentity(h[:], i.PowNonce, d.powBits) {
 			return ErrRejected
 		}
 	}
@@ -146,71 +161,134 @@ func (d *DB) AddRouter(i *wire.RouterInfo, direct bool) error {
 		}
 		if direct {
 			e.Seen, e.dirty = now, true
+			e.meet(met)
 		}
 		return nil
+	}
+	e = &Entry{Info: i, Rep: reputation.New(now), Seen: now, dirty: true}
+	if direct {
+		e.meet(met)
 	}
 	if !d.private {
 		// Also for those that come to us themselves. They keep the link, but one
 		// server full of nodes must not become most of what we know.
-		if n := d.rangeCount(i); !direct && n >= perRange {
+		most := perRange
+		if e.Range() == behindNAT {
+			most = maxRouters / 4
+		}
+		if n := d.rangeCount(e); !direct && n >= most {
 			return ErrRejected
-		} else if n >= 2*perRange {
+		} else if n >= 2*most {
 			return nil
 		}
 	}
-	if len(d.routers) >= maxRouters {
-		d.evict()
+	if len(d.routers) >= maxRouters && !d.evict(now) {
+		return nil
 	}
-	d.routers[h] = &Entry{Info: i, Rep: reputation.New(now), Seen: now, dirty: true}
+	d.routers[h] = e
 	return nil
 }
 
-func (d *DB) rangeCount(i *wire.RouterInfo) int {
-	l, n := RangesOf(i), 0
+func (d *DB) rangeCount(of *Entry) int {
+	l, n := of.Ranges(), 0
 	for _, e := range d.routers {
-		if slices.ContainsFunc(RangesOf(e.Info), func(r string) bool { return slices.Contains(l, r) }) {
+		if slices.ContainsFunc(e.Ranges(), func(r string) bool { return slices.Contains(l, r) }) {
 			n++
 		}
 	}
 	return n
 }
 
-// evict drops the router with the lowest score that was not seen recently.
-func (d *DB) evict() {
+// evict drops the router with the lowest score that was not heard of recently, to
+// make room for a new one. There is no room when all others are better than that:
+// new identities are cheap, and must not push out the ones we know.
+func (d *DB) evict(now time.Time) bool {
 	var worst ident.Hash
-	low := 1e9
+	low := reputation.New(now).Score()
 	for h, e := range d.routers {
-		if s := e.Rep.Score() - time.Since(e.Seen).Hours(); s < low {
+		heard := e.Seen
+		if e.Info.Published.After(heard) {
+			heard = e.Info.Published // others tell us that it is still there
+		}
+		if s := e.Rep.Score() - max(0, now.Sub(heard).Hours()-2); s < low { // it renews its record every hour
 			worst, low = h, s
 		}
 	}
+	if worst.IsZero() {
+		return false
+	}
 	d.drop = append(d.drop, append([]byte(nil), worst[:]...))
 	delete(d.routers, worst)
+	return true
 }
 
-// RangeOf names the network neighbourhood of a router.
-func RangeOf(i *wire.RouterInfo) string {
-	if len(i.Addrs) > 0 {
-		return link.Range(i.Addrs[0].Addr())
+// behindNAT is the network of all routers without an address that we never met.
+// They could all be on one computer, so together they count for one.
+const behindNAT = "behind-nat"
+
+func (e *Entry) meet(a netip.Addr) {
+	i := 0
+	if a.Unmap().Is6() {
+		i = 1
 	}
-	if len(i.Introducers) > 0 {
-		return "behind-nat:" + i.Hash().Short()
-	}
-	return ""
+	e.met[i] = link.Range(a)
 }
 
-// RangesOf names all of them. A router tells its own addresses, so the first one
-// can be made up. Two routers that share any network count as neighbours.
-func RangesOf(i *wire.RouterInfo) (out []string) {
-	for _, a := range i.Addrs {
+// Range names the network neighbourhood of a router. That is where we met it, or
+// else what it says itself.
+func (e *Entry) Range() string {
+	for _, r := range e.met {
+		if r != "" {
+			return r
+		}
+	}
+	if len(e.Info.Addrs) > 0 {
+		return link.Range(e.Info.Addrs[0].Addr())
+	}
+	return behindNAT
+}
+
+// Ranges names all of them. Two routers that share any network are neighbours: a
+// router can make up an address, but not that it is nowhere else.
+func (e *Entry) Ranges() (out []string) {
+	for _, r := range e.met {
+		if r != "" {
+			out = append(out, r)
+		}
+	}
+	for _, a := range e.Info.Addrs {
 		if r := link.Range(a.Addr()); !slices.Contains(out, r) {
 			out = append(out, r)
 		}
 	}
 	if len(out) == 0 {
-		out = append(out, RangeOf(i))
+		out = append(out, behindNAT)
 	}
 	return
+}
+
+// Range is Entry.Range for a router that may have left the list.
+func (d *DB) Range(i *wire.RouterInfo) string {
+	if e := d.Get(i.Hash()); e != nil {
+		return e.Range()
+	}
+	return (&Entry{Info: i}).Range()
+}
+
+// Strange tells that a router with a link from this address says it is somewhere
+// else. With two internet connections that can be true, so it is a reason to go
+// and look there, and not to believe it.
+func Strange(i *wire.RouterInfo, from netip.Addr) bool {
+	same := false
+	for _, a := range i.Addrs {
+		if a.Addr().Unmap().Is4() == from.Unmap().Is4() {
+			if link.Range(a.Addr()) == link.Range(from) {
+				return false
+			}
+			same = true
+		}
+	}
+	return same
 }
 
 // Get returns a copy of what we know about a router, or nil.
@@ -377,7 +455,7 @@ func (d *DB) Census(connected func(ident.Hash) bool) (c Census) {
 			continue
 		}
 		c.Nodes++
-		r := RangeOf(e.Info)
+		r := e.Range()
 		ranges[r]++
 		c.Largest = max(c.Largest, ranges[r])
 		switch {
@@ -394,7 +472,8 @@ func (d *DB) Census(connected func(ident.Hash) bool) (c Census) {
 }
 
 // Pick chooses one router at random, weighted by score and offered bandwidth.
-// The bandwidth weight is capped: promising a lot must not attract all traffic.
+// Promising a lot must not attract all traffic: the weight is capped, and a promise
+// counts as far as our own experience with this router is good.
 func (d *DB) Pick(f func(e *Entry) bool) *Entry {
 	return d.PickBy(f, func(*Entry) float64 { return 1 })
 }
@@ -410,8 +489,9 @@ func (d *DB) PickBy(f func(e *Entry) bool, extra func(e *Entry) float64) *Entry 
 	w := make([]float64, len(l))
 	now, sum := time.Now(), 0.0
 	for i, e := range l {
-		s := e.Rep.Score() / 100
-		w[i] = (0.05 + s*s) * (0.5 + min(float64(e.Info.Bandwidth)/20000, 2)) * extra(e)
+		p := e.Rep.Parts(now)
+		s := p.Score / 100
+		w[i] = (0.05 + s*s) * (0.5 + p.Direct*min(float64(e.Info.Bandwidth)/20000, 2)) * extra(e)
 		if !Older(e.Info.Version, d.Version) {
 			w[i] *= versionBonus
 		}
@@ -573,9 +653,11 @@ func (d *DB) put(kind uint8, rec []byte, now time.Time) error {
 			return err
 		}
 		k := wire.NameKey(n.Name)
+		near := d.mine(k, now)
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if o, ok := d.names.get(k); ok && o.Expires().After(now) {
+		o, ok := d.names.get(k)
+		if ok = ok && o.Expires().After(now); ok {
 			// First come, first served. The claimed date is not trusted: what
 			// counts is that WE already know another owner.
 			if o.Dest() != n.Dest() || !n.Renewed.After(o.Renewed) {
@@ -584,18 +666,62 @@ func (d *DB) put(kind uint8, rec []byte, now time.Time) error {
 				}
 				return ErrRejected
 			}
-		}
-		if out, full := d.names.put(k, n, d.self, now); full {
-			if out == n {
+		} else if d.Known != nil {
+			// New for us. But the key space turns every day, so that can be because
+			// others had this name until now. Somebody who comes by first tomorrow
+			// must not get it.
+			if x := d.asking[k]; x != nil {
+				if x.Dest() != n.Dest() {
+					return ErrRejected
+				}
+				return nil
+			}
+			if !near || !d.vouch.Allow(1) {
 				return ErrRejected
 			}
-			if err := d.db.DropName(out.Name); err != nil {
-				return err
-			}
+			d.asking[k] = n
+			go func() {
+				l := d.Known(n.Name)
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				delete(d.asking, k)
+				if o, ok := d.names.get(k); !taken(l, n, now) && (!ok || !o.Expires().After(now)) {
+					d.keepName(k, n, rec, now)
+				}
+			}()
+			return nil
 		}
-		return d.db.SaveName(n.Name, rec, n.Expires())
+		return d.keepName(k, n, rec, now)
 	}
 	return ErrRejected
+}
+
+// keepName stores a name that we agree with. d.mu is held.
+func (d *DB) keepName(k ident.Hash, n *wire.NameRecord, rec []byte, now time.Time) error {
+	if out, full := d.names.put(k, n, d.self, now); full {
+		if out == n {
+			return ErrRejected
+		}
+		if err := d.db.DropName(out.Name); err != nil {
+			return err
+		}
+	}
+	return d.db.SaveName(n.Name, rec, n.Expires())
+}
+
+// taken tells whether others know this name with another owner.
+func taken(answers []Answer, n *wire.NameRecord, now time.Time) bool {
+	his, other := 0, 0
+	for _, a := range onePerRange(answers) {
+		if x, err := wire.DecodeNameRecord(a.Value, now); err != nil || x.Name != n.Name {
+			continue
+		} else if x.Dest() == n.Dest() {
+			his++
+		} else {
+			other++
+		}
+	}
+	return other > his && (other > 1 || len(answers) < 4)
 }
 
 // Sweep removes expired records.
@@ -641,14 +767,34 @@ type Answer struct {
 // Lookup walks towards the key. It returns all answers it got, so the caller
 // can compare them. enough stops early (for records that prove themselves).
 func (d *DB) Lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, enough func(v []byte) bool) []Answer {
+	return d.lookup(ctx, ask, kind, key, time.Now(), enough)
+}
+
+// LookupBoth also asks the routers that had this key yesterday.
+func (d *DB) LookupBoth(ctx context.Context, ask Asker, kind uint8, key ident.Hash) (out []Answer) {
+	var old []Answer
+	var wg sync.WaitGroup
+	now := time.Now()
+	wg.Go(func() { out = d.lookup(ctx, ask, kind, key, now, nil) })
+	wg.Go(func() { old = d.lookup(ctx, ask, kind, key, now.Add(-24*time.Hour), nil) })
+	wg.Wait()
+	for _, a := range old {
+		if !slices.ContainsFunc(out, func(b Answer) bool { return a.From == b.From }) {
+			out = append(out, a)
+		}
+	}
+	return
+}
+
+// lookup is Lookup with the key space of another day.
+func (d *DB) lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, now time.Time, enough func(v []byte) bool) []Answer {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	now := time.Now()
 	target := wire.RoutingKey(key, now)
 	req := (&wire.Writer{}).U8(opLookup).U8(kind).Hash(key).B
 	asked := map[ident.Hash]bool{d.self: true}
 	short := map[ident.Hash]*wire.RouterInfo{}
-	for _, e := range d.Closest(key, Replicas+3) {
+	for _, e := range closestAt(d.spots(false), key, Replicas+3, now) {
 		short[e.Info.Hash()] = e.Info
 	}
 	type res struct {
@@ -659,28 +805,34 @@ func (d *DB) Lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 	}
 	ch := make(chan res, 32)
 	var out []Answer
-	if v := d.local(kind, key, now); v != nil { // we may be responsible ourselves
+	if v := d.local(kind, key, time.Now()); v != nil { // we may be responsible ourselves
 		out = append(out, Answer{d.self, "", 60, v})
 		if enough != nil && enough(v) {
 			return out
 		}
 	}
 	busy, good := 0, 0
+	from := map[string]bool{}
 	start := func() {
-		for busy < 3 && good+busy < Replicas+2 {
+		for busy < 3 && good+busy < Replicas+2 && len(asked) < 2*(Replicas+3) {
 			var best *wire.RouterInfo
+			var old bool
 			for h, i := range short {
-				if !asked[h] && (best == nil || closer(target, wire.RoutingKey(h, now), wire.RoutingKey(best.Hash(), now))) {
-					best = i
+				if asked[h] {
+					continue
+				}
+				// Like closest: somebody new first, and then by distance.
+				if x := from[d.Range(i)]; best == nil || old && !x || x == old && closer(target, wire.RoutingKey(h, now), wire.RoutingKey(best.Hash(), now)) {
+					best, old = i, x
 				}
 			}
 			if best == nil {
 				return
 			}
-			asked[best.Hash()] = true
+			asked[best.Hash()], from[d.Range(best)] = true, true
 			busy++
 			go func() {
-				r := res{a: Answer{From: best.Hash(), Range: RangeOf(best), Score: d.Rep(best.Hash()).Score()}}
+				r := res{a: Answer{From: best.Hash(), Range: d.Range(best), Score: d.Rep(best.Hash()).Score()}}
 				b, err := ask(ctx, best, req)
 				rd := &wire.Reader{B: b}
 				if r.err = err; err == nil {
@@ -734,7 +886,12 @@ func (d *DB) Lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 				continue
 			}
 			busy--
-			d.Rep(r.a.From).Observe(r.err == nil, 0.5)
+			// "I do not have it" is easy to say, so nobody gets better from that. For
+			// what proves itself it is no answer either: somebody else may have it.
+			// For a name it is, because there the routers vote.
+			if r.err != nil || len(r.a.Value) > 0 {
+				d.Rep(r.a.From).Observe(r.err == nil, 0.5)
+			}
 			if r.err != nil {
 				if good > 0 { // others do answer, so it is not our tunnel
 					d.Avoid(r.a.From)
@@ -742,7 +899,9 @@ func (d *DB) Lookup(ctx context.Context, ask Asker, kind uint8, key ident.Hash, 
 				start()
 				continue
 			}
-			good++
+			if len(r.a.Value) > 0 || enough == nil {
+				good++
+			}
 			for _, i := range r.more {
 				if short[i.Hash()] == nil {
 					short[i.Hash()] = i
@@ -770,7 +929,7 @@ func (d *DB) fetch(ctx context.Context, ask Asker, from *wire.RouterInfo, h iden
 		return nil
 	}
 	i, err := wire.DecodeRouterInfo(raw)
-	if err != nil || i.Hash() != h || d.AddRouter(i, false) != nil {
+	if err != nil || i.Hash() != h || d.AddRouter(i, netip.Addr{}) != nil {
 		return nil
 	}
 	return i
@@ -782,13 +941,22 @@ func (d *DB) Store(ctx context.Context, ask Asker, kind uint8, key ident.Hash, r
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	n := 0
-	for _, e := range d.Closest(key, Replicas) {
+	now := time.Now()
+	to := closestAt(d.spots(false), key, Replicas, now)
+	if soon := now.Add(handOver); !sameDay(now, soon) { // whoever gets this key next must have it in time
+		for _, e := range closestAt(d.spots(false), key, Replicas, soon) {
+			if !slices.ContainsFunc(to, func(x *Entry) bool { return x.Info.Hash() == e.Info.Hash() }) {
+				to = append(to, e)
+			}
+		}
+	}
+	for _, e := range to {
 		wg.Go(func() {
 			for range 2 {
 				b, err := ask(ctx, e.Info, req)
 				if err == nil {
-					e.Rep.Observe(true, 0.5)
 					if len(b) == 1 && b[0] == 1 {
+						e.Rep.Observe(true, 0.5)
 						mu.Lock()
 						n++
 						mu.Unlock()
@@ -829,18 +997,18 @@ func onePerRange(l []Answer) []Answer {
 var ErrDisagree = errors.New("routers disagree about the owner of this name")
 
 // Consensus picks the destination that most (reputation-weighted) routers agree
-// on. A single router, however good, never decides alone in a grown network.
-func Consensus(answers []Answer, now time.Time) (*wire.NameRecord, error) {
+// on. A single router, however good, never decides alone in a grown network. Those
+// that do not know the name count as well: when the owner registered it, most of
+// the routers we asked have it.
+func Consensus(name string, answers []Answer, now time.Time) (*wire.NameRecord, error) {
 	weight := map[ident.Hash]float64{}
 	votes := map[ident.Hash]int{}
 	rec := map[ident.Hash]*wire.NameRecord{}
-	total := 0.0
+	total, all := 0.0, 0.0
 	for _, a := range onePerRange(answers) {
-		if len(a.Value) == 0 {
-			continue
-		}
+		all += 10 + a.Score
 		n, err := wire.DecodeNameRecord(a.Value, now)
-		if err != nil {
+		if err != nil || n.Name != name {
 			continue
 		}
 		h := n.Dest()
@@ -855,6 +1023,9 @@ func Consensus(answers []Answer, now time.Time) (*wire.NameRecord, error) {
 		}
 		if votes[h] < 2 && len(answers) > 3 {
 			return nil, errors.New("only one router knows this name")
+		}
+		if w < 0.4*all { // not half: the others may know a slightly different network
+			return nil, errors.New("too few routers know this name")
 		}
 		return rec[h], nil
 	}

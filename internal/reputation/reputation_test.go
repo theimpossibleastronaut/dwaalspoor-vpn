@@ -37,4 +37,8 @@ func TestSybilVotes(t *testing.T) {
 	if r.Consensus < 0.9 {
 		t.Fatal("sybils moved the consensus to", r.Consensus)
 	}
+	r.Merge([]Vote{{1, 90, "evil"}, {1, 90, "bad"}})
+	if r.Consensus < 0.9 {
+		t.Fatal("two networks are enough to move the consensus to", r.Consensus)
+	}
 }

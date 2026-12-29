@@ -90,6 +90,24 @@ func (g *gateway) enter() bool {
 }
 func (g *gateway) leave() { <-g.room }
 
+// may: a device at home is not the owner of this node. It can go where everybody
+// can go, and not to a service here that is only for some, or to the networks in
+// lan.reach. Unless the owner says that these devices are trusted.
+func (g *gateway) may(proto uint8, to netip.AddrPort) bool {
+	n := g.n
+	if n.o.Cfg.Gateway.Trusted {
+		return true
+	}
+	to = n.named(to)
+	if to.Addr() == n.svcA {
+		n.mu.RLock()
+		defer n.mu.RUnlock()
+		s := n.svcs[svcKey{proto, to.Port()}]
+		return s != nil && len(s.Allow) == 0
+	}
+	return n.behind(to.Addr()) == nil
+}
+
 // Every question for a DNS server is for us, whatever server the device chose.
 // Many devices have the address of a big company built in.
 const dnsPort = 53
@@ -109,6 +127,12 @@ func (g *gateway) tcp(r *tcp.ForwarderRequest) {
 		}()
 		return
 	}
+	if !g.may(protoTCP, to) {
+		g.n.Blocked.Add(1)
+		g.leave()
+		r.Complete(true)
+		return
+	}
 	go forwardTCP(r, g.leave, func() (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(g.n.ctx, 30*time.Second)
 		defer cancel()
@@ -118,6 +142,10 @@ func (g *gateway) tcp(r *tcp.ForwarderRequest) {
 
 func (g *gateway) udp(r *udp.ForwarderRequest) bool {
 	_, to := ends(r.ID())
+	if to.Port() != dnsPort && !g.may(protoUDP, to) {
+		g.n.Blocked.Add(1)
+		return true
+	}
 	if !g.enter() {
 		return true
 	}

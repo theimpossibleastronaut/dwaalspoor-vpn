@@ -248,6 +248,33 @@ func Stage(st *store.Store, a *Archive) error {
 	return st.Swap(nil, map[string][]byte{waiting: b, last: []byte(a.Created.Format(time.RFC3339))}, nil)
 }
 
+// careful keeps an old backup from quietly giving agents rights that they no longer
+// have, or from switching on a setting for tests. What the owner took away here
+// since then stays away.
+func careful(old, dir string) (string, error) {
+	if old == "" {
+		return "", nil
+	}
+	c, err := config.Parse([]byte(old))
+	if err != nil {
+		return "", err
+	}
+	now := c
+	if _, err := os.Stat(filepath.Join(dir, "config.toml")); err == nil {
+		if now, err = config.Load(dir); err != nil {
+			return "", err
+		}
+	}
+	scopes := slices.DeleteFunc(slices.Clone(c.MCP.Scopes), func(s string) bool { return !slices.Contains(now.MCP.Scopes, s) })
+	on, dev := c.MCP.Enabled && now.MCP.Enabled, c.Dev.AllowPrivate && now.Dev.AllowPrivate
+	if len(scopes) == len(c.MCP.Scopes) && on == c.MCP.Enabled && dev == c.Dev.AllowPrivate {
+		return old, nil
+	}
+	c.MCP.Scopes, c.MCP.Enabled, c.Dev.AllowPrivate = scopes, on, dev
+	b, err := c.Bytes()
+	return string(b), err
+}
+
 // Undo stages what was there before the last restore.
 func Undo(st *store.Store) error {
 	b, ok := st.Get(previous)
@@ -284,6 +311,9 @@ func Apply(st *store.Store, dir, version string) (bool, error) {
 		put := maps.Clone(a.Values)
 		if put == nil {
 			put = map[string][]byte{}
+		}
+		if a.Config, err = careful(a.Config, dir); err != nil {
+			return false, err
 		}
 		put[previous], put[settings] = o, []byte(a.Config)
 		if a.Book == nil {

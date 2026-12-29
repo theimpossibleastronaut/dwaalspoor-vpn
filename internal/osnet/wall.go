@@ -31,6 +31,12 @@ func nets(l ...string) (out []netip.Prefix) {
 	return
 }
 
+// Your own network: the only addresses that full mode reaches outside the tunnel.
+var (
+	local4 = nets("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32")
+	local6 = nets("fe80::/10", "fc00::/7", "ff00::/8")
+)
+
 func wallRules() []wallRule {
 	return []wallRule{
 		// We talk to the other nodes over the normal connection.
@@ -44,8 +50,8 @@ func wallRules() []wallRule {
 		{name: "DNS outside the tunnel", weight: 11, v4: true, v6: true, proto: 17, remote: 53},
 		{name: "DNS outside the tunnel", weight: 11, v4: true, v6: true, proto: 6, remote: 53},
 		// Your own network keeps working, like on Linux.
-		{name: "local network", weight: 10, permit: true, in: true, v4: true, nets: nets("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32")},
-		{name: "local network", weight: 10, permit: true, in: true, v6: true, nets: nets("fe80::/10", "fc00::/7", "ff00::/8")},
+		{name: "local network", weight: 10, permit: true, in: true, v4: true, nets: local4},
+		{name: "local network", weight: 10, permit: true, in: true, v6: true, nets: local6},
 		{name: "everything else", weight: 0, in: true, v4: true, v6: true},
 	}
 }

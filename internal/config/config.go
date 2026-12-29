@@ -115,6 +115,7 @@ type LAN struct {
 type Gateway struct {
 	Enabled  bool     `toml:"enabled"`
 	Networks []string `toml:"networks"`
+	Trusted  bool     `toml:"trusted"`
 }
 type Storage struct {
 	Days  int `toml:"keep_days"`
@@ -404,11 +405,19 @@ func ParseReach(s string) (r Reach, err error) {
 // brings in text from strangers.
 var Scopes = []string{"status", "diagnostics", "fetch", "services", "manage"}
 
+// locked are single settings that an agent could use, alone or together, to find
+// out who the owner is, or to let others do things in the name of the owner. An
+// agent that a web page fooled would do exactly that, and the audit log only
+// tells it afterwards.
+var locked = []string{"storage.audit_days", "tunnels.inbound_hops", "tunnels.outbound_hops", "tunnels.allow_same_network",
+	"vpn.dns_upstream", "vpn.kill_switch", "node.redact_logs", "exit.enabled", "exit.allow", "exit.hops", "lan.share", "lan.allow", "gateway.trusted"}
+
 // Locked settings are out of reach for agents. They decide about the rights of
-// the agent itself, about what is remembered of its actions, or are secret.
+// the agent itself, about what is remembered of its actions, about which network
+// this is and how anonymous the owner is in it, or are secret.
 func Locked(key string) bool {
 	sec, _, _ := strings.Cut(key, ".")
-	return sec == "mcp" || sec == "control" || sec == "dev" || key == "storage.audit_days" || Secret(key)
+	return sec == "mcp" || sec == "control" || sec == "dev" || sec == "network" || slices.Contains(locked, key)
 }
 
 // Secret settings are never shown, and never written to a log.
@@ -583,26 +592,43 @@ func (c *Config) Set(key, val string) error {
 	return nil
 }
 
-// Save rewrites the file from a template, so the comments always survive.
-func (c *Config) Save() error {
+// Bytes is the text of the file. It comes from a template, so the comments always
+// survive.
+func (c *Config) Bytes() ([]byte, error) {
 	if err := c.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	var b bytes.Buffer
-	if err := tpl.Execute(&b, c); err != nil {
+	err := tpl.Execute(&b, c)
+	return b.Bytes(), err
+}
+
+func (c *Config) Save() error {
+	b, err := c.Bytes()
+	if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
 		return err
 	}
-	return WriteFile(c.path, b.Bytes(), 0o600)
+	return WriteFile(c.path, b, 0o600)
 }
 
 // WriteFile replaces a file in one step: nobody ever sees half of it, and a full
 // disk does not destroy the old one.
 func WriteFile(path string, b []byte, mode os.FileMode) error {
+	// Always a new file: root also writes in directories of others, and there a link
+	// to somewhere else could be waiting under this name.
 	tmp := path + ".tmp"
-	err := os.WriteFile(tmp, b, mode)
+	os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if e := f.Close(); err == nil {
+		err = e
+	}
 	if err == nil {
 		err = os.Rename(tmp, path)
 	}
@@ -778,6 +804,9 @@ reach = {{q .LAN.Reach}}
 enabled = {{q .Gateway.Enabled}}
 # Which networks may do that. Empty: the private networks this computer is in.
 networks = {{q .Gateway.Networks}}
+# Let those devices do what this node itself may do: use its services that have a
+# list of who may connect, and the networks in lan.reach. Otherwise they are guests.
+trusted = {{q .Gateway.Trusted}}
 
 [storage]
 # Logs and statistics are deleted by age or by number of rows, whichever comes first.

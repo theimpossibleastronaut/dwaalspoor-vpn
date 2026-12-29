@@ -33,7 +33,7 @@ GitHub Actions does the rest (`.github/workflows/release.yml`):
 1. run all tests, on Linux and on Windows;
 2. build all packages on Linux;
 3. build them again on Windows and compare;
-4. only if everything is identical: publish, with `SHA256SUMS`.
+4. only if everything is identical: sign a record of where the files come from, and publish them with `SHA256SUMS`.
 
 Want a dry run first? Start the *release* workflow by hand. It then does everything except publishing.
 
@@ -52,4 +52,10 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 In PowerShell: `Get-FileHash .\dwaalspoor-vpn-0.4.0-windows-amd64.zip`.
 
-A checksum proves that your download is intact, not who made it: whoever can replace the release can also replace `SHA256SUMS`. Rebuilding it yourself does prove that it belongs to the source code.
+A checksum proves that your download is intact, not who made it: whoever can replace the release can also replace `SHA256SUMS`. For that there is a signed record of which workflow and which commit made the file, from the first release after 0.4.1:
+
+```sh
+gh attestation verify dwaalspoor-vpn-*.zip --repo theimpossibleastronaut/dwaalspoor-vpn
+```
+
+This stops somebody who only replaces files. Whoever can also change the source code and start the workflow gets such a record too. Rebuilding it yourself proves that the file belongs to the source code that you read.

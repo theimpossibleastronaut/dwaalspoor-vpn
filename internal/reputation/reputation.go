@@ -157,7 +157,8 @@ type Vote struct {
 	Range   string  // network range of the reporter
 }
 
-// Merge takes the weighted median of one vote per network range.
+// Merge takes the weighted median of one vote per network range, from three on:
+// of two votes, a single liar can already be half.
 func (r *Record) Merge(votes []Vote) {
 	best := map[string]Vote{}
 	for _, v := range votes {
@@ -168,7 +169,7 @@ func (r *Record) Merge(votes []Vote) {
 			best[v.Range] = v
 		}
 	}
-	if len(best) < 2 {
+	if len(best) < 3 {
 		return
 	}
 	l := make([]Vote, 0, len(best))

@@ -14,7 +14,7 @@ sudo usermod -aG dwaalspoor $USER     # then log in again
 dwaalspoor-vpn status
 ```
 
-Members of the `dwaalspoor` group can use the CLI and GUI without sudo. That also lets them configure the node, so add only people who may do that.
+Members of the `dwaalspoor` group can use the CLI and GUI without sudo. They can do everything you can: change the settings, and make a backup with all keys in it. So add only people you would give the whole node to.
 
 For clean DNS, `systemd-resolved` is recommended: `sudo apt install systemd-resolved`.
 
@@ -35,7 +35,7 @@ sudo ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
 
 ## Windows
 
-1. Unpack the zip in, for example, `C:\Program Files\dwaalspoor-vpn`.
+1. Unpack the zip in `C:\Program Files\dwaalspoor-vpn`. Unpack it there, and do not move a directory from your downloads: that one keeps its old permissions. `install` refuses a place where others than administrators can change the program, because Windows runs it with all rights.
 2. Open a terminal as administrator:
 
 ```powershell
@@ -80,8 +80,9 @@ Do not run both in `full` mode at once, because traffic then goes through a tunn
 ## FreeBSD and OpenBSD
 
 ```sh
-doas ./dwaalspoor-vpn setup
-doas ./dwaalspoor-vpn install
+doas install -m 755 dwaalspoor-vpn /usr/local/bin/
+doas dwaalspoor-vpn setup
+doas dwaalspoor-vpn install
 # FreeBSD:  sysrc dwaalspoor_vpn_enable=YES && service dwaalspoor_vpn start
 # OpenBSD:  rcctl enable dwaalspoor_vpn && rcctl start dwaalspoor_vpn
 ```

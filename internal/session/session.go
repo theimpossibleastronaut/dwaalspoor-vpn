@@ -83,7 +83,7 @@ type Endpoint struct {
 	bySID  map[uint64]*Session
 	peers  map[ident.Hash]*Session
 	open   map[ident.Hash]*opening
-	seen   map[[32]byte]*answered
+	seen   map[[32]byte]*answered   // by the part of a message that the work is for
 	left   map[ident.Hash]time.Time // goodbyes of the last minute
 	asm    Assembler
 	accept *limit.Bucket // new sessions
@@ -195,6 +195,9 @@ func (ep *Endpoint) Sessions() []*Session {
 
 // OnPacket receives every packet from our inbound tunnels.
 func (ep *Endpoint) OnPacket(b []byte) {
+	if len(b) != tunnel.PacketSize {
+		return
+	}
 	switch b[0] {
 	case packetData:
 		ep.mu.Lock()
@@ -349,15 +352,31 @@ func (ep *Endpoint) handshake(to ident.Hash, o *opening) {
 	}
 }
 
-// install makes s the current session for its destination. ep.mu is held.
+// install adds a session, and makes it the current one for its destination. But
+// when they called us and we have a session that works, it first has to prove
+// itself: a recording of an old handshake looks the same as a new one, and
+// nobody is at the other end of it. ep.mu is held.
 func (ep *Endpoint) install(s *Session) {
 	ep.bySID[s.recvSID] = s
-	if old := ep.peers[s.Remote]; old != nil {
-		old.mu.Lock()
-		s.held, old.held = old.held, nil // goes out when the other side uses this session
-		old.mu.Unlock()
+	if old := ep.peers[s.Remote]; s.Initiator || old == nil || !old.Initiator && !old.heard.Load() {
+		ep.current(s)
 	}
+}
+
+// current makes s the session that we send in. ep.mu is held.
+func (ep *Endpoint) current(s *Session) {
+	old := ep.peers[s.Remote]
 	ep.peers[s.Remote] = s
+	if old == nil || old == s {
+		return
+	}
+	old.mu.Lock()
+	held := old.held
+	old.held = nil
+	old.mu.Unlock()
+	s.mu.Lock()
+	s.held = append(held, s.held...) // goes out when the other side uses this session
+	s.mu.Unlock()
 }
 
 func (ep *Endpoint) connect(ctx context.Context, to ident.Hash, o *opening) (*Session, error) {
@@ -541,9 +560,11 @@ func (ep *Endpoint) handleInit(m []byte) {
 		ep.Refused.Add(1)
 		return
 	}
-	th := sha256.Sum256(m)
+	// The work is for the header only. So that is what counts as seen: otherwise one
+	// puzzle would buy any number of messages with something else behind it.
+	th, once := sha256.Sum256(m), sha256.Sum256(hdr)
 	ep.mu.Lock()
-	if a := ep.seen[th]; a != nil { // a retry: our answer got lost, send the same one again
+	if a := ep.seen[once]; a != nil { // a retry: our answer got lost, send the same one again
 		to, resp, at := a.to, a.resp, a.at
 		ep.mu.Unlock()
 		if to != nil && now.Sub(at) < 3*time.Minute {
@@ -560,7 +581,7 @@ func (ep *Endpoint) handleInit(m []byte) {
 		return
 	}
 	a := &answered{at: now}
-	ep.seen[th] = a
+	ep.seen[once] = a
 	ep.mu.Unlock()
 
 	r := &wire.Reader{B: hdr[4:]}
@@ -796,6 +817,11 @@ func (s *Session) receive(b []byte) {
 		s.repeat("is back")
 	}
 	if !s.Initiator && s.heard.CompareAndSwap(false, true) { // the other side has this session now
+		s.ep.mu.Lock()
+		if cur := s.ep.peers[s.Remote]; s.ep.bySID[s.recvSID] == s && (cur == nil || cur.created.Before(s.created)) {
+			s.ep.current(s)
+		}
+		s.ep.mu.Unlock()
 		s.repeat("has a new session")
 	}
 	d := p[3 : 3+l]
@@ -1101,7 +1127,15 @@ func (ep *Endpoint) crowd() {
 			l = append(l, s)
 		}
 	}
-	slices.SortFunc(l, func(a, b *Session) int { return cmp.Compare(a.lastRecv.Load(), b.lastRecv.Load()) })
+	real := func(s *Session) int { // first those that only knocked: filling the table with them must not push out a real one
+		if s.heard.Load() {
+			return 1
+		}
+		return 0
+	}
+	slices.SortFunc(l, func(a, b *Session) int {
+		return cmp.Or(cmp.Compare(real(a), real(b)), cmp.Compare(a.lastRecv.Load(), b.lastRecv.Load()))
+	})
 	for _, s := range l[:min(n+maxSessions/8, len(l))] {
 		delete(ep.bySID, s.recvSID)
 		if ep.peers[s.Remote] == s {

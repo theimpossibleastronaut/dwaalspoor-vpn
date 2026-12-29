@@ -10,6 +10,7 @@ package control
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -46,7 +47,7 @@ var ui embed.FS
 const (
 	AdminFile = "admin.token"
 	AgentFile = "agent.token"
-	cookie    = "dwaalspoor"
+	revoked   = "agent-revoked" // in the database: the owner does not want the default token
 )
 
 type Server struct {
@@ -57,11 +58,24 @@ type Server struct {
 	host  string
 
 	mu       sync.Mutex
-	codes    map[string]time.Time
-	sessions map[[32]byte]time.Time
+	codes    map[string]code
+	sessions map[[32]byte]session
 	tokens   []Token
-	limits   [3]*limit.Bucket // for agents, by kind of tool: nobody can bury one line in the audit log under thousands of others
+	limits   [3]*limit.Keyed[string] // for every agent, by kind of tool: nobody can bury one line in the audit log under thousands of others
 	stop     func(restart bool)
+}
+
+// session is somebody who is logged in to the GUI. A browser sends a cookie to
+// every port of this computer, also to a program of somebody else. So the page
+// has a second half, that the browser keeps for this port only.
+type session struct {
+	at   time.Time
+	half [32]byte
+}
+
+type code struct {
+	at  time.Time
+	uid *int // who may use it, when we know that
 }
 
 // Token is the stored half of an agent token: only its hash is kept.
@@ -89,8 +103,8 @@ func tokenFile(path string) (string, error) {
 // Serve opens the control server. old is the one from before a restart, or nil:
 // whoever was logged in stays logged in.
 func Serve(n *node.Node, dir string, stop func(restart bool), old *Server) (*Server, error) {
-	s := &Server{n: n, dir: dir, codes: map[string]time.Time{}, sessions: map[[32]byte]time.Time{},
-		limits: [3]*limit.Bucket{reads: limit.NewBucket(3, 30), reaches: limit.NewBucket(0.5, 30), writes: limit.NewBucket(0.2, 30)}, stop: stop}
+	s := &Server{n: n, dir: dir, codes: map[string]code{}, sessions: map[[32]byte]session{},
+		limits: [3]*limit.Keyed[string]{reads: limit.NewKeyed[string](3, 30, 1000), reaches: limit.NewKeyed[string](0.5, 30, 1000), writes: limit.NewKeyed[string](0.2, 30, 1000)}, stop: stop}
 	if old != nil {
 		old.mu.Lock()
 		s.sessions = maps.Clone(old.sessions)
@@ -106,15 +120,18 @@ func Serve(n *node.Node, dir string, stop func(restart bool), old *Server) (*Ser
 	}
 	// The default agent token lets "dwaalspoor-vpn mcp" work without setup. It
 	// is a different secret than the admin token, so an agent never holds that.
-	at, err := tokenFile(filepath.Join(dir, AgentFile))
-	if err != nil {
-		return nil, err
-	}
-	h := sum(at)
-	if hs := hex.EncodeToString(h[:]); !slices.ContainsFunc(s.tokens, func(t Token) bool { return t.Hash == hs }) {
-		s.tokens = slices.DeleteFunc(s.tokens, func(t Token) bool { return t.Name == "default" })
-		s.tokens = append(s.tokens, Token{"default", hs, config.Scopes, time.Now()})
-		s.saveTokens()
+	if _, no := n.St.Get(revoked); !no {
+		at, err := tokenFile(filepath.Join(dir, AgentFile))
+		if err != nil {
+			return nil, err
+		}
+		h := sum(at)
+		if hs := hex.EncodeToString(h[:]); !slices.ContainsFunc(s.tokens, func(t Token) bool { return t.Hash == hs }) {
+			n.Log.Info("mcp", "agent.token gives agents on this computer access, with the rights in mcp.scopes")
+			s.tokens = slices.DeleteFunc(s.tokens, func(t Token) bool { return t.Name == "default" })
+			s.tokens = append(s.tokens, Token{"default", hs, config.Scopes, time.Now()})
+			s.saveTokens()
+		}
 	}
 	for i := range s.tokens { // for this one only mcp.scopes counts, also when a new version adds a scope
 		if s.tokens[i].Name == "default" {
@@ -189,24 +206,65 @@ func (s *Server) authorized(r *http.Request) bool {
 		h := sum(t)
 		return cryptox.Equal(h[:], s.admin[:])
 	}
-	c, err := r.Cookie(cookie)
+	c, err := r.Cookie(s.cookie())
 	if err != nil {
 		return false
 	}
-	// A cookie alone is not enough to change something: a foreign page cannot
-	// set this header without our permission.
-	if r.Method != http.MethodGet && r.Header.Get("X-Dwaalspoor") != "1" {
-		return false
-	}
-	h := sum(c.Value)
+	// A cookie alone is not enough. Another page cannot set this header without our
+	// permission, and does not know what is in it.
+	h, half := sum(c.Value), sum(r.Header.Get("X-Dwaalspoor"))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.sessions[h]
-	if ok && time.Since(t) < 12*time.Hour {
-		return true
+	if ok && time.Since(t.at) >= 12*time.Hour {
+		delete(s.sessions, h)
+		return false
 	}
-	delete(s.sessions, h)
-	return false
+	return ok && cryptox.Equal(half[:], t.half[:])
+}
+
+// cookie has the port in its name: two nodes on one computer must not log each
+// other out.
+func (s *Server) cookie() string {
+	_, port, _ := net.SplitHostPort(s.host)
+	return "dwaalspoor-" + port
+}
+
+// proof shows that we know a token, to somebody who knows it too. See Proof.
+func proof(key [32]byte, nonce string) string {
+	m := hmac.New(sha256.New, key[:])
+	m.Write([]byte("dwaalspoor node " + nonce))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// Proof is the answer that a client expects before it sends a token. When the node
+// is not running, any program of any user can listen on our port, and it would only
+// have to wait for the next command to get the token. id tells which token it is
+// about, and is of no use to anybody who does not have it.
+func Proof(token, nonce string) (id, answer string) {
+	k := sum(token)
+	return hex.EncodeToString(k[:8]), proof(k, nonce)
+}
+
+func (s *Server) prove(w http.ResponseWriter, r *http.Request) {
+	id, nonce := r.URL.Query().Get("id"), r.URL.Query().Get("nonce")
+	if len(id) != 16 || len(nonce) != 64 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	keys := []string{hex.EncodeToString(s.admin[:])}
+	for _, t := range s.tokens {
+		keys = append(keys, t.Hash)
+	}
+	s.mu.Unlock()
+	for _, k := range keys {
+		if b, err := hex.DecodeString(k); err == nil && len(b) == 32 && strings.HasPrefix(k, id) {
+			io.WriteString(w, proof([32]byte(b), nonce))
+			return
+		}
+	}
+	http.Error(w, "unknown token", http.StatusNotFound)
 }
 
 func reply(w http.ResponseWriter, v any, err error) {
@@ -361,7 +419,8 @@ func (s *Server) routes() http.Handler {
 		if err := body(r, &c); err != nil {
 			return nil, err
 		}
-		if c.Name == "" || c.Name == "default" || len(c.Name) > 40 {
+		_, gone := n.St.Get(revoked)
+		if c.Name == "" || c.Name == "default" && !gone || len(c.Name) > 40 {
 			return nil, errors.New("give the token a name")
 		}
 		for _, x := range c.Scopes {
@@ -377,6 +436,15 @@ func (s *Server) routes() http.Handler {
 			if slices.ContainsFunc(s.tokens, func(t Token) bool { return t.Name == c.Name }) {
 				return errors.New("there is already a token with this name")
 			}
+			if c.Name == "default" { // the owner changed their mind
+				if err := os.WriteFile(filepath.Join(s.dir, AgentFile), []byte(t+"\n"), 0o600); err != nil {
+					return err
+				}
+				if err := n.St.Swap([]string{revoked}, nil, nil); err != nil {
+					return err
+				}
+				c.Scopes = config.Scopes
+			}
 			s.tokens = append(s.tokens, Token{c.Name, hex.EncodeToString(h[:]), c.Scopes, time.Now()})
 			s.saveTokens()
 			return nil
@@ -390,6 +458,12 @@ func (s *Server) routes() http.Handler {
 			s.tokens = slices.DeleteFunc(s.tokens, func(t Token) bool { return t.Name == r.PathValue("name") })
 			if k == len(s.tokens) {
 				return errors.New("no such token")
+			}
+			if r.PathValue("name") == "default" { // or the next start would make it again
+				if err := n.St.Put(revoked, []byte{1}); err != nil {
+					return err
+				}
+				os.Remove(filepath.Join(s.dir, AgentFile))
 			}
 			s.saveTokens()
 			return nil
@@ -436,33 +510,59 @@ func (s *Server) routes() http.Handler {
 		if r.Header.Get("Authorization") == "" {
 			return nil, errors.New("admin token needed")
 		}
+		var who struct{ UID *int }
+		if r.ContentLength > 0 {
+			if err := body(r, &who); err != nil {
+				return nil, err
+			}
+		}
 		c := newSecret()
 		s.mu.Lock()
-		for k, t := range s.codes {
-			if time.Since(t) > time.Minute {
+		for k, x := range s.codes {
+			if time.Since(x.at) > time.Minute {
 				delete(s.codes, k)
 			}
 		}
-		s.codes[c] = time.Now()
+		s.codes[c] = code{time.Now(), who.UID}
 		s.mu.Unlock()
 		return map[string]string{"url": "http://" + s.host + "/login?code=" + c}, nil
 	})
 	m.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
-		c := r.URL.Query().Get("code")
+		c, half := r.URL.Query().Get("code"), ""
 		s.mu.Lock()
-		t, ok := s.codes[c]
+		x, ok := s.codes[c]
+		s.mu.Unlock()
+		// The code is on the command line of the browser, and there every user of this
+		// computer can read it. So it only works for the user it was made for.
+		if ok && x.uid != nil && !sameUser(r.RemoteAddr, s.host, *x.uid) {
+			n.Log.Warn("gui", "another user of this computer tried to log in with the code of the owner")
+			http.Error(w, "this code is for another user", http.StatusForbidden)
+			return
+		}
+		s.mu.Lock()
+		x, ok = s.codes[c]
 		delete(s.codes, c)
-		if ok && time.Since(t) < time.Minute {
+		if ok && time.Since(x.at) < time.Minute {
 			v := newSecret()
-			s.sessions[sum(v)] = time.Now()
-			http.SetCookie(w, &http.Cookie{Name: cookie, Value: v, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600})
+			half = newSecret()
+			s.sessions[sum(v)] = session{time.Now(), sum(half)}
+			http.SetCookie(w, &http.Cookie{Name: s.cookie(), Value: v, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600})
 		}
 		s.mu.Unlock()
 		// No redirect: the cookie is SameSite=Strict and we may come from another
 		// program. A small page of our own continues, without the code in the URL.
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>dwaalspoor</title><script src="/theme.js"></script>`)
+		io.WriteString(w, `<!doctype html><meta charset="utf-8"><meta name="half" content="`+half+`"><title>dwaalspoor</title><script src="/theme.js"></script>`)
 	})
+	api("POST /api/logout", func(r *http.Request) (any, error) {
+		if c, err := r.Cookie(s.cookie()); err == nil {
+			s.mu.Lock()
+			delete(s.sessions, sum(c.Value))
+			s.mu.Unlock()
+		}
+		return nil, nil
+	})
+	m.HandleFunc("GET /api/proof", s.prove)
 	m.HandleFunc("GET /api/i18n", func(w http.ResponseWriter, r *http.Request) {
 		l := s.lang(r)
 		reply(w, map[string]any{"lang": l, "languages": i18n.Languages, "text": i18n.Table(l)}, nil)

@@ -17,3 +17,20 @@ func TestOneLine(t *testing.T) {
 		t.Error("damages ordinary text")
 	}
 }
+
+func TestRedacted(t *testing.T) {
+	h := strings.Repeat("abcdefgh234567", 4)[:52]
+	for in, want := range map[string]string{
+		"from 203.0.113.5:4567, closed":             "from [ip], closed",
+		"at [2001:db8::7]:4567: refused":            "at [[ip]]:4567: refused",
+		"at ::1 and fe80::1, fd5a:1:2:3:4:5:6:7.":   "at [ip] and [ip], [ip].",
+		"net 2001:db8::":                            "net [ip]",
+		"Marty.dwaalspoor and " + h + ".dwaalspoor": "[name].dwaalspoor and [name].dwaalspoor",
+		"router " + h + " is gone":                  "router [hash] is gone",
+		"at 12:30:15 the port was 80: ok":           "at 12:30:15 the port was 80: ok",
+	} {
+		if got := redacted(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

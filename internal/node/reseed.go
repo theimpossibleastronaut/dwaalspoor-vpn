@@ -165,6 +165,7 @@ func (n *Node) seeds(ctx context.Context, alone bool) []string {
 	list := n.reseeded
 	ask := time.Now().After(n.reseedAt)
 	if !alone {
+		n.reseedOK = 0
 		b, _ := n.St.Get("reseed-at")
 		ask = ask && (len(b) != 8 || time.Since(time.Unix(int64(binary.BigEndian.Uint64(b)), 0)) > 7*24*time.Hour)
 	}
@@ -185,7 +186,10 @@ func (n *Node) seeds(ctx context.Context, alone bool) []string {
 		n.Log.Warn("seed", "reseed: %v", err)
 		return append([]string(nil), list...)
 	}
-	n.reseedN, n.reseedAt = 0, time.Now().Add(10*time.Minute)
+	// When its list does not help, asking often only tells that server how long we
+	// are here.
+	n.reseedN, n.reseedAt = 0, time.Now().Add(10*time.Minute<<min(n.reseedOK, 5))
+	n.reseedOK++
 	n.reseeded = r.Seeds
 	if b, err := json.Marshal(r.Seeds); err == nil {
 		n.St.Put("reseed", b)

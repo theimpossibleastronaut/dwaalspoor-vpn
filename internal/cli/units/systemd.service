@@ -11,23 +11,43 @@ RestartSec=3
 StateDirectory=dwaalspoor-vpn
 StateDirectoryMode=0710
 LimitNOFILE=65536
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_CHOWN CAP_DAC_OVERRIDE
+UMask=0077
+
+# It runs as root for the network interface, the routes and /etc/resolv.conf.
+# CAP_CHOWN is for the group that may use the CLI without sudo.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN
 NoNewPrivileges=yes
 ProtectSystem=strict
+# resolv.conf can be a link that has to be replaced, and that needs the directory.
+# What could give somebody lasting access to this computer stays closed.
 ReadWritePaths=/etc
+ReadOnlyPaths=-/etc/passwd -/etc/shadow -/etc/group -/etc/gshadow -/etc/sudoers -/etc/sudoers.d -/etc/pam.d -/etc/security
+ReadOnlyPaths=-/etc/ssh -/etc/systemd -/etc/init.d -/etc/rc.local -/etc/cron.d -/etc/cron.hourly -/etc/cron.daily -/etc/crontab
+ReadOnlyPaths=-/etc/profile -/etc/profile.d -/etc/bash.bashrc -/etc/environment -/etc/ld.so.conf -/etc/ld.so.conf.d -/etc/udev -/etc/modprobe.d
 ProtectHome=yes
 PrivateTmp=yes
+PrivateIPC=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+ProtectProc=invisible
+# The settings of our own interface, and forwarding for the gateway.
+ProtectKernelTunables=yes
+ReadWritePaths=/proc/sys/net
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
+ProtectHostname=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RemoveIPC=yes
 SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

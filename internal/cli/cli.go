@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1002,7 +1003,7 @@ func cmdGUI() *cobra.Command {
 			return err
 		}
 		var r struct{ URL string }
-		if err := cl.do("POST", "/api/login-code", nil, &r); err != nil {
+		if err := cl.do("POST", "/api/login-code", map[string]int{"uid": person()}, &r); err != nil {
 			return err
 		}
 		if only || !openBrowser(r.URL) {
@@ -1012,6 +1013,21 @@ func cmdGUI() *cobra.Command {
 	}}
 	c.Flags().BoolVar(&only, "print", false, T("flag.browser"))
 	return c
+}
+
+// person is the user behind this command, also with sudo or doas. On Windows it is -1.
+func person() int {
+	if os.Geteuid() == 0 {
+		if id, err := strconv.Atoi(os.Getenv("SUDO_UID")); err == nil {
+			return id
+		}
+		if u, err := user.Lookup(os.Getenv("DOAS_USER")); err == nil {
+			if id, err := strconv.Atoi(u.Uid); err == nil {
+				return id
+			}
+		}
+	}
+	return os.Getuid()
 }
 
 // openBrowser prefers a window without address bar, so it feels like a program.
@@ -1067,7 +1083,7 @@ func cmdMCP() *cobra.Command {
 func bridge(in io.Reader, out io.Writer, u, tok string) error {
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	hc := &http.Client{Timeout: 100 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	hc := trusted(tok)
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
@@ -1090,7 +1106,10 @@ func bridge(in io.Reader, out io.Writer, u, tok string) error {
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Content-Type", "application/json")
 		r, err := hc.Do(req)
-		if err != nil {
+		if i := (impostor{}); errors.As(err, &i) {
+			fail(i.Error())
+			continue
+		} else if err != nil {
 			fail(T("msg.notrunning"))
 			continue
 		}

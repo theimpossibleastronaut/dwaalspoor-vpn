@@ -93,13 +93,25 @@ func deriveHop(seed []byte) *hopKeys {
 }
 
 // newID avoids 0, which means "none".
-func newID() uint32 { return rand.Uint32() | 1 }
+func newID() uint32 { return uint32(cryptox.RandomUint64()) | 1 }
+
+// Every relay reads its own record, so nothing in there may tell which place it
+// has: all relays of a tunnel get the same time to answer, and each another moment
+// at which the tunnel ends, a little after the real one.
+const (
+	hopTimeout = 12 * time.Second
+	blurEnd    = time.Minute
+)
 
 // Build creates a tunnel along path. path[0] is our neighbour, the last one is
 // the far end: the endpoint of an outbound or the gateway of an inbound tunnel.
-func (m *Manager) Build(ctx context.Context, inbound bool, path []*wire.RouterInfo, life time.Duration) (*Tunnel, error) {
+// Without a pool nothing that comes out of it is used.
+func (m *Manager) Build(ctx context.Context, pool *Pool, inbound bool, path []*wire.RouterInfo, life time.Duration) (*Tunnel, error) {
 	now := time.Now()
-	t := &Tunnel{m: m, In: inbound, Created: now, Expires: now.Add(life), recvID: newID()}
+	t := &Tunnel{m: m, In: inbound, Created: now, Expires: now.Add(life), recvID: newID(), pool: pool, loopID: cryptox.RandomUint64()}
+	if inbound && pool != nil {
+		t.onPacket = pool.packet
+	}
 	n := len(path)
 	if n == 0 {
 		if inbound {
@@ -125,16 +137,16 @@ func (m *Manager) Build(ctx context.Context, inbound bool, path []*wire.RouterIn
 	seeds, nonces := make([][]byte, n), make([]uint64, n)
 	for i, r := range path { // before the clock starts to run
 		seeds[i] = cryptox.Random(32)
-		if want := m.priceOf(r.Hash()); want > 0 {
+		if want := m.priceOf(r.Hash()); want.bits > 0 {
 			var err error
-			if nonces[i], err = cryptox.Hashcash(ctx, workFor(r.Hash(), seeds[i]), want); err != nil {
+			if nonces[i], err = cryptox.Hashcash(ctx, workFor(r.Hash(), seeds[i], want.dare), want.bits); err != nil {
 				return nil, err
 			}
 		}
 	}
 	total := time.Duration(2500+1700*n) * time.Millisecond
 	for i := n - 1; i >= 0; i-- {
-		r := &record{recvID: ids[i], seed: seeds[i], nonce: nonces[i], expires: t.Expires, timeout: total - time.Duration(i+1)*700*time.Millisecond}
+		r := &record{recvID: ids[i], seed: seeds[i], nonce: nonces[i], expires: t.Expires.Add(rand.N(blurEnd)), timeout: hopTimeout}
 		if inbound {
 			r.flags |= flagInbound
 			r.sendID = t.recvID
@@ -195,8 +207,10 @@ func (m *Manager) Build(ctx context.Context, inbound bool, path []*wire.RouterIn
 	}
 	rep, err := p.Request(ctx, RPCBuild, msg)
 	if err != nil || len(rep) != replySize {
-		if m.online() {
-			m.o.DB.Rep(path[0].Hash()).Observe(false, 0.3)
+		if m.online() { // any of them can be the one that keeps silent
+			for _, r := range path {
+				m.o.DB.Rep(r.Hash()).Observe(false, 0.3/float64(n))
+			}
 		}
 		return fail(fmt.Errorf("no answer: %w", errors.Join(err, wire.ErrFormat)))
 	}
@@ -204,13 +218,15 @@ func (m *Manager) Build(ctx context.Context, inbound bool, path []*wire.RouterIn
 		cryptox.XORStream(h.keys.stream, rep)
 		var nonce [12]byte
 		st, err := cryptox.NewAEAD(h.keys.reply).Open(nil, nonce[:], rep[:replySlot], nil)
-		if err != nil {
-			m.o.DB.Rep(h.Info.Hash()).Observe(false, 0.5)
+		if err != nil { // it came through the hands of the one before it
+			m.o.DB.Rep(h.Info.Hash()).Observe(false, 0.25)
+			if i > 0 {
+				m.o.DB.Rep(t.Hops[i-1].Info.Hash()).Observe(false, 0.25)
+			}
 			return fail(errors.New("damaged answer"))
 		}
 		switch st[0] {
 		case stOK:
-			m.o.DB.Rep(h.Info.Hash()).Observe(true, 0.3)
 		case stNoExtend: // either side can be the cause: both get half the blame
 			m.o.DB.Rep(h.Info.Hash()).Observe(false, 0.2)
 			if i+1 < n {
@@ -219,7 +235,8 @@ func (m *Manager) Build(ctx context.Context, inbound bool, path []*wire.RouterIn
 			}
 			return fail(fmt.Errorf("hop %d could not reach the next one", i+1))
 		default:
-			if want := int(st[1]); want > 0 && want <= maxPrice && want > m.priceOf(h.Info.Hash()) { // busy, not broken
+			want := price{bits: int(st[1]), dare: [8]byte(st[2:10])}
+			if had := m.priceOf(h.Info.Hash()); want.bits > 0 && want.bits <= maxPrice && (want.bits > had.bits || want.dare != had.dare && time.Since(had.at) > time.Minute) { // busy, not broken
 				m.setPrice(h.Info.Hash(), want)
 				return fail(errPrice)
 			}
@@ -227,6 +244,9 @@ func (m *Manager) Build(ctx context.Context, inbound bool, path []*wire.RouterIn
 			return fail(fmt.Errorf("hop %d is full", i+1))
 		}
 		copy(rep, rep[replySlot:])
+	}
+	for _, h := range t.Hops { // only for a tunnel that works: a good answer of one proves nothing about the rest
+		m.o.DB.Rep(h.Info.Hash()).Observe(true, 0.3)
 	}
 	return t, nil
 }
@@ -279,7 +299,7 @@ func (m *Manager) HandleBuild(ctx context.Context, p *link.Peer, msg []byte) ([]
 	status, want := byte(stOK), 0
 	now := time.Now()
 	e := &part{prev: p.Hash, next: r.outward, nextID: r.sendID, key: k.cell, inbound: r.flags&flagInbound != 0, last: r.flags&flagLast != 0, expires: r.expires,
-		work: min(cryptox.Work(workFor(m.o.Keys.Hash, r.seed), r.nonce), maxPrice)}
+		work: min(m.dare.work(m.o.Keys.Hash, r.seed, r.nonce), maxPrice)}
 	if e.inbound {
 		e.prev, e.next = r.outward.Hash, link.Target{Hash: p.Hash}
 	} else {
@@ -320,7 +340,12 @@ func (m *Manager) HandleBuild(ctx context.Context, p *link.Peer, msg []byte) ([]
 		}
 	}
 	var nonce [12]byte
-	own := cryptox.NewAEAD(k.reply).Seal(nil, nonce[:], append([]byte{status, byte(want)}, make([]byte, 14)...), nil)
+	say := make([]byte, 16)
+	if say[0] = status; want > 0 {
+		say[1] = byte(want)
+		copy(say[2:], m.dare.now())
+	}
+	own := cryptox.NewAEAD(k.reply).Seal(nil, nonce[:], say, nil)
 	out := append(own, inner[:replySize-replySlot]...)
 	cryptox.XORStream(k.stream, out)
 	return out, nil
@@ -360,11 +385,11 @@ func (m *Manager) tryPath(inbound bool, n int, laptops bool) []*wire.RouterInfo 
 	used := map[ident.Hash]bool{m.o.Keys.Hash: true}
 	ranges := map[string]bool{}
 	ok := func(e *netdb.Entry) bool {
-		return !used[e.Info.Hash()] && (m.o.SameNetwork || !slices.ContainsFunc(netdb.RangesOf(e.Info), func(r string) bool { return ranges[r] }))
+		return !used[e.Info.Hash()] && (m.o.SameNetwork || !slices.ContainsFunc(e.Ranges(), func(r string) bool { return ranges[r] }))
 	}
 	take := func(e *netdb.Entry) *wire.RouterInfo {
 		used[e.Info.Hash()] = true
-		for _, r := range netdb.RangesOf(e.Info) {
+		for _, r := range e.Ranges() {
 			ranges[r] = true
 		}
 		return e.Info
@@ -373,10 +398,11 @@ func (m *Manager) tryPath(inbound bool, n int, laptops bool) []*wire.RouterInfo 
 		return ok(e) && e.Info.Has(wire.CapReachable) && len(e.Info.Addrs) > 0 && (laptops || !e.Info.Has(wire.CapIntermittent))
 	}
 	// The far end meets routers of strangers. One that has both IPv4 and IPv6
-	// can always do that.
+	// can always do that. A small bonus: anyone can say it, and here the far end is
+	// the place that an attacker wants.
 	both := func(e *netdb.Entry) float64 {
 		if v4, v6 := e.Info.Talks(); v4 && v6 {
-			return 3
+			return 1.5
 		}
 		return 1
 	}
@@ -452,7 +478,11 @@ func (m *Manager) Guards() (out []ident.Hash) {
 func (m *Manager) guard(ok func(*netdb.Entry) bool) *netdb.Entry {
 	m.gmu.Lock()
 	defer m.gmu.Unlock()
-	const want = 3
+	const (
+		first = 3  // these are used as long as one of them works
+		most  = 8  // also when others can make them fail one by one
+		tiny  = 12 // nodes
+	)
 	now := time.Now()
 	keep := m.guards[:0]
 	for _, g := range m.guards {
@@ -471,6 +501,12 @@ func (m *Manager) guard(ok func(*netdb.Entry) bool) *netdb.Entry {
 		}
 		return false
 	}
+	// When none of them answers, the next one is for weeks as well. A random one
+	// for every tunnel would be what an attacker wants who can stop a few relays.
+	want := first
+	for want < most && len(m.guards) >= want && !slices.ContainsFunc(m.guards, func(g Guard) bool { return !m.o.DB.Down(g.Hash) }) {
+		want = min(len(m.guards)+1, most)
+	}
 	for len(m.guards) < want {
 		e := m.o.DB.Pick(func(e *netdb.Entry) bool {
 			return !in(e.Info.Hash()) && len(e.Info.Addrs) > 0 && e.Info.Has(wire.CapReachable) && m.reach(e.Info)
@@ -485,16 +521,29 @@ func (m *Manager) guard(ok func(*netdb.Entry) bool) *netdb.Entry {
 		m.o.SaveGuards(append([]Guard(nil), m.guards...))
 	}
 	l := append([]Guard(nil), m.guards...)
-	rand.Shuffle(len(l), func(i, j int) { l[i], l[j] = l[j], l[i] })
+	main := l[:min(len(l), first)]
+	rand.Shuffle(len(main), func(i, j int) { main[i], main[j] = main[j], main[i] })
 	linked := func(h ident.Hash) bool { return m.o.Link.Peer(h) != nil }
-	for _, must := range []bool{true, false} { // one that we have a link with is there for sure
-		for _, g := range l {
-			if e := m.o.DB.Get(g.Hash); e != nil && ok(e) && !m.o.DB.Down(g.Hash) && (!must || linked(g.Hash)) {
-				return e
+	for _, some := range [][]Guard{main, l[len(main):]} {
+		up := false
+		for _, must := range []bool{true, false} { // one that we have a link with is there for sure
+			for _, g := range some {
+				if e := m.o.DB.Get(g.Hash); e != nil && !m.o.DB.Down(g.Hash) && (!must || linked(g.Hash)) {
+					if up = true; ok(e) {
+						return e
+					}
+				}
 			}
 		}
+		if up {
+			break
+		}
 	}
-	// A tiny network, or all guards are down.
+	// They are all there, but do not fit with the rest of this path. In a tiny
+	// network that happens all the time, and then there is no crowd to hide in anyway.
+	if n, _ := m.Available(); n > tiny {
+		return nil
+	}
 	if e := m.o.DB.Pick(func(e *netdb.Entry) bool { return linked(e.Info.Hash()) && ok(e) }); e != nil {
 		return e
 	}

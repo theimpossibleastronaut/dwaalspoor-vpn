@@ -64,14 +64,15 @@ type Net struct {
 	stop  context.CancelFunc
 	socks net.Listener
 
-	mu      sync.RWMutex
-	hashes  map[netip.Addr]ident.Hash
-	misses  map[netip.Addr]time.Time
-	svcs    map[svcKey]*service
-	allow   map[string]ident.Hash // resolved names of allow lists
-	alias   map[ident.Hash]netip.Addr
-	unalias map[netip.Addr]ident.Hash
-	NoIPv6  atomic.Bool // the interface has no IPv6: DNS only answers with IPv4
+	mu     sync.RWMutex
+	hashes map[netip.Addr]ident.Hash
+	misses map[netip.Addr]time.Time
+	svcs   map[svcKey]*service
+	allow  map[string]ident.Hash // resolved names of allow lists
+	NoIPv6 atomic.Bool           // the interface has no IPv6: DNS only answers with IPv4
+
+	dests    *aliases // the IPv4 addresses of destinations that we use
+	visitors *aliases // and of those that use us
 
 	loop                    atomic.Pointer[loops]            // set in loopback mode
 	SystemDNS               atomic.Pointer[[]netip.AddrPort] // set when we took over resolv.conf
@@ -88,7 +89,7 @@ type svcKey struct {
 func New(ctx context.Context, o Options) (*Net, error) {
 	n := &Net{o: o, cliA: o.Client.Keys.Addr(), svcA: o.Svc.Keys.Addr(), hashes: map[netip.Addr]ident.Hash{},
 		misses: map[netip.Addr]time.Time{}, svcs: map[svcKey]*service{}, allow: map[string]ident.Hash{},
-		alias: map[ident.Hash]netip.Addr{}, unalias: map[netip.Addr]ident.Hash{}}
+		dests: newAliases(aliasNet), visitors: newAliases(visitorNet)}
 	n.ct.m = map[flow]*state{}
 	n.ctx, n.stop = context.WithCancel(ctx)
 	var err error
@@ -123,11 +124,14 @@ func New(ctx context.Context, o Options) (*Net, error) {
 	go func() {
 		t := time.NewTicker(20 * time.Second)
 		defer t.Stop()
-		for {
+		for i := 1; ; i++ {
 			select {
 			case <-n.ctx.Done():
 				return
 			case <-t.C:
+				if i%180 == 0 { // a name can get another owner
+					n.reviewNames()
+				}
 				n.ct.sweep()
 				if n.exit != nil {
 					n.exit.sweep()
@@ -259,7 +263,7 @@ func (n *Net) fromLocal(b []byte) {
 	case i.src == svc4 && i.dst == TUN4:
 		n.toTUN(b)
 	case i.src == svc4:
-		if h, ok := n.hashOf4(i.dst); ok {
+		if h, ok := n.visitors.hash(i.dst); ok {
 			send4(n.o.Svc, h, b)
 		}
 	case i.src == n.svcA: // an answer of one of our services
@@ -285,8 +289,8 @@ func (n *Net) route(i *info, b []byte, o origin) {
 		n.lookup(i.dst, append([]byte(nil), b...))
 		return
 	}
-	if aliasNet.Contains(i.dst) {
-		if h, ok := n.hashOf4(i.dst); ok {
+	if reserved4.Contains(i.dst) {
+		if h, ok := n.dests.hash(i.dst); ok {
 			send4(n.o.Client, h, b)
 		} else {
 			n.Blocked.Add(1)
@@ -366,7 +370,7 @@ func (n *Net) fromClientSession(s *session.Session, kind byte, b []byte) {
 		return
 	}
 	if kind == session.KindIP && i.src.Is4() {
-		if !n.receive4(s.Remote, &i, b, TUN4) {
+		if !n.receive4(n.dests, s.Remote, &i, b, TUN4) {
 			n.Blocked.Add(1)
 			return
 		}
@@ -448,7 +452,7 @@ func (n *Net) fromServiceSession(s *session.Session, kind byte, b []byte) {
 	// First whether he may come in: an IPv4 alias is a place in a table that is full
 	// one day, so a stranger at a closed door does not get one.
 	if ok = ok && kind == session.KindIP && n.serviceAllowed(&i, s.Remote); ok && i.src.Is4() {
-		ok = n.receive4(s.Remote, &i, b, svc4)
+		ok = n.receive4(n.visitors, s.Remote, &i, b, svc4)
 	} else {
 		ok = ok && i.src == s.Addr && i.dst == n.svcA
 	}
@@ -466,15 +470,16 @@ func (n *Net) Dial(ctx context.Context, host string, port uint16) (net.Conn, err
 	if err := n.o.Check(); err != nil { // say so now, instead of a timeout later
 		return nil, err
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		return n.dialIP(ctx, netip.AddrPortFrom(ip.Unmap(), port))
-	}
+	// First the name: "::ffff:192.0.2.1%.dwaalspoor" is also an address with a zone.
 	if IsOverlayName(host) {
 		h, err := n.o.Resolve(ctx, host)
 		if err != nil {
 			return nil, err
 		}
 		return n.dialIP(ctx, netip.AddrPortFrom(n.learn(h), port))
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return n.dialIP(ctx, netip.AddrPortFrom(ip.Unmap(), port))
 	}
 	if _, _, ok := n.o.PickExit(); !ok {
 		return nil, errors.New("no exit available for clearnet addresses")
@@ -507,7 +512,7 @@ func (n *Net) named(a netip.AddrPort) netip.AddrPort {
 	if a.Addr() == svc4 {
 		return netip.AddrPortFrom(n.svcA, a.Port())
 	}
-	if h, ok := n.hashOf4(a.Addr()); ok {
+	if h, ok := n.dests.hash(a.Addr()); ok {
 		return netip.AddrPortFrom(n.learn(h), a.Port())
 	}
 	return a

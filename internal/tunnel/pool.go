@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -9,14 +10,19 @@ import (
 	"sync"
 	"time"
 
+	"dwaalspoor-vpn/internal/cryptox"
 	"dwaalspoor-vpn/internal/ident"
-	"dwaalspoor-vpn/internal/netdb"
 	"dwaalspoor-vpn/internal/wire"
 )
 
-// PacketLoop is the first byte of a packet we send to ourselves. It tests a
-// tunnel pair and is dummy traffic at the same time.
-const PacketLoop = 3
+// PacketData is the first byte of a packet in a session, followed by the session
+// and a counter. We also send packets to ourselves, to test a pair of tunnels and
+// as dummy traffic. Those look exactly like a quiet session: the relays at the
+// ends can read them, and would otherwise know which tunnels belong together.
+const PacketData = 1
+
+// loopKey is the session and the counter of such a packet.
+type loopKey struct{ sid, n uint64 }
 
 const testTimeout = 6 * time.Second
 
@@ -36,7 +42,7 @@ type Pool struct {
 	started   [2]time.Time // when the last build began
 	backoff   [2]time.Duration
 	retry     [2]time.Time
-	tests     map[uint64]*loopTest
+	tests     map[loopKey]*loopTest
 	wake      chan struct{}
 	lastErr   error
 	changed   chan struct{} // closed and replaced whenever the set of tunnels changes
@@ -46,12 +52,13 @@ type Pool struct {
 type loopTest struct {
 	in, out *Tunnel
 	at      time.Time
+	body    []byte // random, so a relay cannot answer for a packet that it dropped before
 	done    chan time.Duration
 }
 
 func (m *Manager) NewPool(ctx context.Context, name string, inHops, outHops, count int, onPacket func([]byte), onLeases func([]wire.Lease)) *Pool {
 	p := &Pool{m: m, Name: name, InHops: inHops, OutHops: outHops, Count: count, OnPacket: onPacket, OnLeases: onLeases,
-		tests: map[uint64]*loopTest{}, wake: make(chan struct{}, 1), changed: make(chan struct{})}
+		tests: map[loopKey]*loopTest{}, wake: make(chan struct{}, 1), changed: make(chan struct{})}
 	m.mu.Lock()
 	m.pools = append(append([]*Pool(nil), m.pools...), p)
 	m.mu.Unlock()
@@ -247,7 +254,7 @@ func (p *Pool) build(ctx context.Context, d int) {
 	path, err := p.m.choosePath(inbound, hops)
 	var t *Tunnel
 	for err == nil && t == nil {
-		if t, err = p.m.Build(ctx, inbound, path, life); errors.Is(err, errPrice) {
+		if t, err = p.m.Build(ctx, p, inbound, path, life); errors.Is(err, errPrice) {
 			err = nil // every relay asks a price at most once, or a higher one
 		}
 	}
@@ -270,9 +277,8 @@ func (p *Pool) build(ctx context.Context, d int) {
 		return
 	}
 	p.m.Built.Add(1)
-	p.backoff[d], t.pool = 0, p
+	p.backoff[d] = 0
 	if inbound {
-		t.onPacket = p.packet
 		p.in = append(p.in, t)
 	} else {
 		p.out = append(p.out, t)
@@ -282,16 +288,21 @@ func (p *Pool) build(ctx context.Context, d int) {
 }
 
 func (p *Pool) packet(b []byte) {
-	if b[0] != PacketLoop {
-		p.OnPacket(b)
-		return
+	var t *loopTest
+	if b[0] == PacketData {
+		id := loopKey{binary.BigEndian.Uint64(b[1:]), binary.BigEndian.Uint64(b[9:])}
+		p.mu.Lock()
+		if t = p.tests[id]; t != nil {
+			if !bytes.Equal(t.body, b[17:]) {
+				p.mu.Unlock()
+				return
+			}
+			delete(p.tests, id)
+		}
+		p.mu.Unlock()
 	}
-	p.mu.Lock()
-	id := binary.BigEndian.Uint64(b[1:])
-	t := p.tests[id]
-	delete(p.tests, id)
-	p.mu.Unlock()
 	if t == nil {
+		p.OnPacket(b)
 		return
 	}
 	d := time.Since(t.at)
@@ -312,17 +323,17 @@ func (p *Pool) packet(b []byte) {
 	}
 }
 
-func (p *Pool) loop(in, out *Tunnel, via int, done chan time.Duration) uint64 {
-	id := rand.Uint64()
-	b := make([]byte, PacketSize)
-	b[0] = PacketLoop
-	binary.BigEndian.PutUint64(b[1:], id)
+func (p *Pool) loop(in, out *Tunnel, via int, done chan time.Duration) {
+	id := loopKey{in.loopID ^ out.loopID, out.loops.Add(1)}
+	b := cryptox.Random(PacketSize)
+	b[0] = PacketData
+	binary.BigEndian.PutUint64(b[1:], id.sid)
+	binary.BigEndian.PutUint64(b[9:], id.n)
 	p.mu.Lock()
-	p.tests[id] = &loopTest{in: in, out: out, at: time.Now(), done: done}
+	p.tests[id] = &loopTest{in: in, out: out, at: time.Now(), body: b[17:], done: done}
 	p.mu.Unlock()
 	l := in.Lease()
 	out.sendVia(via, l.Gateway, l.Addr, l.Tunnel, b)
-	return id
 }
 
 // test sends a packet to ourselves through the pair that waited longest.
@@ -422,14 +433,14 @@ func (p *Pool) Trace(ctx context.Context, probes int) ([]TraceHop, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := p.m.Build(ctx, false, path, 2*time.Minute)
+	t, err := p.m.Build(ctx, nil, false, path, 2*time.Minute)
 	if err != nil {
 		return nil, err
 	}
 	defer p.m.tearDown(t)
 	var out []TraceHop
 	for i, h := range t.Hops {
-		r := TraceHop{Router: h.Info.Hash(), Range: netdb.RangeOf(h.Info), Score: p.m.o.DB.Rep(h.Info.Hash()).Score()}
+		r := TraceHop{Router: h.Info.Hash(), Range: p.m.o.DB.Range(h.Info), Score: p.m.o.DB.Rep(h.Info.Hash()).Score()}
 		for range probes {
 			done := make(chan time.Duration, 1)
 			p.loop(in[len(in)-1], t, i+1, done)

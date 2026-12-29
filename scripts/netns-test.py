@@ -148,7 +148,9 @@ def own_nodes(seed):
     print('      ' + in_ns('cli', 'client', 'lan', 'list').replace('\n', '\n      '))
     wait('the nas at home, on its own address', lambda: 'nas thuis' in get('http://192.168.77.1:8088/'), 90)
     check('and on another address', 'nas thuis' in get('http://10.44.7.1:8088/'))
-    check('the device behind the gateway too', 'nas thuis' in get('http://10.44.7.1:8088/', 'tv'))
+    check('the device behind the gateway does not, it is a guest', 'nas' not in get('http://10.44.7.1:8088/', 'tv', '-m 5'))
+    in_ns('cli', 'client', 'config', 'set', 'gateway.trusted', 'true'); again('cli', 'client')
+    wait('until the owner trusts it', lambda: 'nas thuis' in get('http://10.44.7.1:8088/', 'tv'), 90)
     check('a network that is not shared stays closed', 'nas' not in get('http://10.99.2.1:8090/', x='-m 5'))
     in_ns('inet', 'relay1', 'config', 'set', 'lan.reach', f'{home} 192.168.77.0/24'); again('inet', 'relay1')
     check('a stranger does not get into the home network', 'nas' not in get('http://192.168.77.1:8088/', 'inet', '--socks5-hostname 127.0.0.1:17999'))
@@ -196,8 +198,9 @@ while True:
     check('download of 30 MB through the interface', o[0] == '30000000', f'{float(o[-1]) * 8 / 1e6:.0f} Mbit/s' if len(o) == 2 else ' '.join(o))
     print('--- behind NAT, without port mapping')
     wait('home router uses introducers', lambda: status('lan', 'home')['reachable'] == 'introducers', 90)
-    # Tunnels live for ten minutes and choose their relays at random. Every trace makes a new one.
-    wait('others build tunnels through it', lambda: status('lan', 'home')['relayed_tunnels'] > 0 or not in_ns('inet', 'relay0', 'trace', 'marty.dwaalspoor'), 150)
+    # Tunnels live for ten minutes, so most are from before this router was known. A restart makes new ones.
+    for i in range(5): in_ns('inet', f'relay{i}', 'restart')
+    wait('others build tunnels through it', lambda: status('lan', 'home')['relayed_tunnels'] > 0, 60)
     # A visitor that does not relay is unknown to it, so only a hole lets it in.
     if len(sys.argv) > 2:
         o = sh('inet', f"PUNCH_SEED='10.50.0.1:{m[1]}{m[2]}' PUNCH_HOME={status('lan', 'home')['router']} {os.path.abspath(sys.argv[2])} -test.run TestPunch -test.v", 90)

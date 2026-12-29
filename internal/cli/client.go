@@ -1,11 +1,16 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +19,7 @@ import (
 
 	"dwaalspoor-vpn/internal/config"
 	"dwaalspoor-vpn/internal/control"
+	"dwaalspoor-vpn/internal/cryptox"
 	"dwaalspoor-vpn/internal/i18n"
 	"dwaalspoor-vpn/internal/logx"
 )
@@ -24,6 +30,36 @@ type client struct{ base, token string }
 type down struct{}
 
 func (down) Error() string { return i18n.T("msg.notrunning") }
+
+// impostor means that something else listens on our port.
+type impostor struct{ at string }
+
+func (i impostor) Error() string { return i18n.T("msg.impostor", i.at) }
+
+// trusted makes an HTTP client that sends a token only to a node that knows it
+// already. See control.Proof. Every connection proves it for itself.
+func trusted(token string) *http.Client {
+	return &http.Client{Timeout: 100 * time.Second, Transport: &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		nonce := hex.EncodeToString(cryptox.Random(32))
+		id, want := control.Proof(token, nonce)
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		fmt.Fprintf(c, "GET /api/proof?id=%s&nonce=%s HTTP/1.1\r\nHost: %s\r\n\r\n", id, nonce, addr)
+		// Nothing is asked after this, so there is nothing behind the answer.
+		r, err := http.ReadResponse(bufio.NewReader(io.LimitReader(c, 16<<10)), nil)
+		if err == nil {
+			var b []byte
+			if b, err = io.ReadAll(r.Body); err == nil && r.StatusCode == http.StatusOK && !r.Close && hmac.Equal(b, []byte(want)) {
+				return c, c.SetDeadline(time.Time{})
+			}
+		}
+		c.Close()
+		return nil, impostor{addr}
+	}}}
+}
 
 func readToken(dir, file string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(dir, file))
@@ -57,8 +93,10 @@ func (c *client) do(method, path string, in, out any) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept-Language", i18n.Current())
-	res, err := (&http.Client{Timeout: 100 * time.Second, Transport: &http.Transport{Proxy: nil}}).Do(req)
-	if err != nil {
+	res, err := trusted(c.token).Do(req)
+	if i := (impostor{}); errors.As(err, &i) {
+		return i
+	} else if err != nil {
 		return down{}
 	}
 	defer res.Body.Close()

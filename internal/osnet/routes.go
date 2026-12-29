@@ -14,7 +14,12 @@ import (
 //
 // When we crash, the interface goes down and takes the routes of the second
 // layer with it. What is left is the third: no connection, instead of a leak.
-// Your own network has more specific routes and keeps working.
+// Your own network has more specific routes and keeps working. That is also the
+// weak spot of BSD: a hostile network can hand out such routes as well, and the
+// first layer is open to every program. Linux and Windows do not have this.
+//
+// The addresses of the overlay have two layers, also when only .dwaalspoor goes
+// into the tunnel: they mean nothing outside, so nobody there may see them.
 //
 // This file has no build tag, so that the lists are tested on every system.
 
@@ -26,6 +31,20 @@ func split(bits int) (v4, v6 []netip.Prefix) {
 	}
 	return
 }
+
+// guardNets is what the kill switch refuses.
+func guardNets(full bool) []netip.Prefix {
+	out := nets("198.18.0.0/15", "fd5a::/15")
+	if full {
+		v4, v6 := split(1)
+		out = append(append(out, v4...), v6...)
+	}
+	return out
+}
+
+// overlayNets go into the tunnel. They are smaller than their guard, so they win.
+// IPv6 has fd5a::/16 from the address of the interface.
+var overlayNets = nets("198.18.0.0/16", "198.19.0.0/16")
 
 // guardRoute is the command for one route of the kill switch.
 func guardRoute(op string, p netip.Prefix) []string {

@@ -17,13 +17,13 @@ import (
 func TestClosedDoorCostsNothing(t *testing.T) {
 	cfg, _ := config.Load(t.TempDir())
 	keys := &session.Endpoint{Keys: ident.NewDest()}
-	n := &Net{o: Options{Cfg: cfg, Svc: keys, Client: keys}, alias: map[ident.Hash]netip.Addr{}, unalias: map[netip.Addr]ident.Hash{},
+	n := &Net{o: Options{Cfg: cfg, Svc: keys, Client: keys}, visitors: newAliases(visitorNet),
 		svcs: map[svcKey]*service{{protoUDP, 80}: {Service: config.Service{Allow: []string{"friend.dwaalspoor"}}}}}
 	for _, port := range []uint16{80, 81} {
 		n.fromServiceSession(&session.Session{Remote: ident.Hash{1}}, session.KindIP, udp4(wireSender.String(), wireReceiver.String(), 1000, port, nil))
 	}
-	if len(n.alias) != 0 || n.Blocked.Load() != 2 {
-		t.Error("a stranger got an alias", n.alias, n.Blocked.Load())
+	if len(n.visitors.to) != 0 || n.Blocked.Load() != 2 {
+		t.Error("a stranger got an alias", n.visitors.to, n.Blocked.Load())
 	}
 }
 

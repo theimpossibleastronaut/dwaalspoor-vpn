@@ -243,7 +243,7 @@ func (n *Node) discover() {
 							break
 						}
 						if i, err := wire.DecodeRouterInfo(raw); err == nil {
-							n.DB.AddRouter(i, false)
+							n.DB.AddRouter(i, netip.Addr{})
 						} else if !errors.Is(err, wire.ErrNewer) {
 							n.forged.Add(1)
 							n.DB.Rep(p.Hash).Punish("forged router record")
@@ -321,29 +321,29 @@ func (n *Node) reachability() {
 		}
 		good := false
 		rand.Shuffle(len(peers), func(i, j int) { peers[i], peers[j] = peers[j], peers[i] })
-		done := map[bool]bool{} // one check per address family
+		var seen sightings
 		for _, p := range peers {
-			v4 := p.Seen.Addr().Is4()
-			if done[v4] || !p.Alive() {
+			at, from := p.Seen.Addr(), link.Range(p.Remote.Addr())
+			if !p.Alive() || !seen.wants(at.Is4(), from) {
 				continue
 			}
 			for q := range ports {
 				ctx, cancel := context.WithTimeout(n.ctx, 10*time.Second)
 				ok, err := n.Link.CheckReachable(ctx, p, q)
 				cancel()
-				if err != nil {
-					continue
+				if err == nil {
+					seen.add(at.Is4(), from, netip.AddrPortFrom(at, q), ok)
 				}
-				done[v4] = true
-				a := netip.AddrPortFrom(p.Seen.Addr(), q)
-				n.mu.Lock()
-				if ok && n.Link.Dialable(a) {
-					n.confirmed[a] = time.Now()
-					good = true
-				}
-				n.mu.Unlock()
 			}
 		}
+		n.mu.Lock()
+		for _, a := range seen.agreed() {
+			if n.Link.Dialable(a) {
+				n.confirmed[a] = time.Now()
+				good = true
+			}
+		}
+		n.mu.Unlock()
 		changed := false
 		n.mu.Lock()
 		for a, t := range n.confirmed {
@@ -402,6 +402,47 @@ func (n *Node) reachability() {
 			wait = 2 * time.Minute
 		}
 	}
+}
+
+// sightings is what our neighbours say about our address. One of them can lie: it
+// tells which address it sees, and also whether that can be reached. Then we would
+// publish an address of somebody else, and nobody finds us. So neighbours in two
+// networks have to say the same, unless we have none in a second network.
+type sightings struct {
+	asked map[bool]map[string]bool // per address family, the networks that answered
+	yes   map[netip.AddrPort]map[string]bool
+}
+
+// wants tells whether an answer from this network still helps.
+func (s *sightings) wants(v4 bool, from string) bool {
+	for a, l := range s.yes {
+		if a.Addr().Is4() == v4 && len(l) > 1 {
+			return false
+		}
+	}
+	return !s.asked[v4][from] && len(s.asked[v4]) < 5
+}
+
+func (s *sightings) add(v4 bool, from string, a netip.AddrPort, ok bool) {
+	if s.asked == nil {
+		s.asked, s.yes = map[bool]map[string]bool{true: {}, false: {}}, map[netip.AddrPort]map[string]bool{}
+	}
+	s.asked[v4][from] = true
+	if ok {
+		if s.yes[a] == nil {
+			s.yes[a] = map[string]bool{}
+		}
+		s.yes[a][from] = true
+	}
+}
+
+func (s *sightings) agreed() (out []netip.AddrPort) {
+	for a, l := range s.yes {
+		if len(l) > 1 || len(s.asked[a.Addr().Is4()]) == 1 {
+			out = append(out, a)
+		}
+	}
+	return
 }
 
 func (n *Node) hasPublicAddress() bool {
