@@ -74,7 +74,7 @@ jobs:
           cli() { "$dir/dwaalspoor-vpn.exe" "$@"; }
           up() { for _ in $(seq 60); do cli peers > /dev/null 2>&1 && return; sleep 1; done; cli peers; sc query dwaalspoor-vpn; ls -l "$dir" "$data"; return 1; }
           rule() { netsh advfirewall firewall show rule 'name=Dwaalspoor VPN' > /dev/null; }
-          "$setup" -install -auto -menu -desktop -relay -quiet
+          "$setup" -install -auto -menu -desktop -relay -quiet || { powershell -NoProfile -Command "Get-ChildItem '$(cygpath -w "$dir")' | Get-Acl | Format-List Path, Owner, AccessToString"; exit 1; }
           up
           cli status --json | tee first.json || true
           test -f "$menu" && test -f "$desktop" && rule

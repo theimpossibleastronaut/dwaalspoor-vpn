@@ -26,6 +26,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -269,7 +270,28 @@ func atRestart(file string) error {
 	return windows.MoveFileEx(p, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
 }
 
+// asAdministrators lets the group own what this program makes from now on, and the
+// programs that it starts. Without UAC, Windows takes the user instead, and an owner
+// has all rights in Program Files: then every program of theirs could replace the
+// service, and "install" refuses that.
+func asAdministrators() error {
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return err
+	}
+	var t windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_DEFAULT, &t); err != nil {
+		return err
+	}
+	defer t.Close()
+	owner := struct{ sid *windows.SID }{admins} // TOKEN_OWNER
+	return windows.SetTokenInformation(t, windows.TokenOwner, (*byte)(unsafe.Pointer(&owner)), uint32(unsafe.Sizeof(owner)))
+}
+
 func install(o options) (err error) {
+	if err := asAdministrators(); err != nil {
+		return err
+	}
 	z, err := payload()
 	if err != nil {
 		return err

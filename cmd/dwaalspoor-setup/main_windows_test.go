@@ -63,6 +63,25 @@ func TestShortcut(t *testing.T) {
 }
 
 // A file that is in use can be replaced at once, and an ordinary one just goes.
+func TestAsAdministrators(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		if asAdministrators() == nil {
+			t.Error("without rights, the group cannot own anything")
+		}
+		return
+	}
+	if err := asAdministrators(); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(t.TempDir(), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o, _, err := sd.Owner(); err != nil || !o.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		t.Error("the owner is", o, err)
+	}
+}
+
 func TestDiscard(t *testing.T) {
 	d := t.TempDir()
 	p := filepath.Join(d, "x")
