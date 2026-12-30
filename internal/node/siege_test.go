@@ -129,7 +129,9 @@ func TestSiegeTunnels(t *testing.T) {
 		fmt.Printf("---- attacker built %d, failed %d, relays hold %s\n", built.Load(), failed.Load(), full())
 	}
 	late := x.start("late", false, func(c *config.Config) { c.Participate.Enabled = false })
-	wait(t, "a new node gets tunnels during the attack", 60*time.Second, func() bool { return ready(late) })
+	// It does the same work as the attacker for its place, and waits after each refusal.
+	// That takes 4 to 30 seconds on a fast computer. A slow one shares it with the attack.
+	wait(t, "a new node gets tunnels during the attack", 2*time.Minute, func() bool { return ready(late) })
 	fmt.Printf("---- attacker built %d, failed %d, relays hold %s\n", built.Load(), failed.Load(), full())
 }
 
