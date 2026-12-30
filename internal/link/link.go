@@ -440,11 +440,18 @@ func (t *Transport) authenticate(ctx context.Context, c *quic.Conn, want ident.H
 	go func() {
 		<-c.Context().Done()
 		t.mu.Lock()
+		delete(t.links, p)
 		gone := t.peers[h] == p
 		if gone {
 			delete(t.peers, h)
+			// Did they hang up because they looked for somebody else at our address? Then
+			// the link that we already had is still good, and they never stopped using it.
+			for q := range t.links {
+				if q.Hash == h && q.Alive() {
+					t.peers[h], gone = q, false
+				}
+			}
 		}
-		delete(t.links, p)
 		t.mu.Unlock()
 		if t.o.OnRemote != nil {
 			t.o.OnRemote(remote.Addr(), false)
@@ -915,7 +922,13 @@ func (p *Peer) Left() bool {
 func (p *Peer) Close(reason string) { p.c.CloseWithError(0, reason) }
 
 // retire closes a superseded duplicate after in-flight cells had their chance.
-func (p *Peer) retire() { time.AfterFunc(20*time.Second, func() { p.Close("duplicate") }) }
+func (p *Peer) retire() {
+	time.AfterFunc(20*time.Second, func() {
+		if p.t.Peer(p.Hash) != p { // it can be in use again
+			p.Close("duplicate")
+		}
+	})
+}
 
 // NewFrame returns a full-size buffer; the caller fills frame[FrameHeader:].
 func NewFrame(kind byte, tunnel uint32) []byte {
