@@ -72,6 +72,18 @@ Members of the `dwaalspoor` group can use the CLI and GUI without sudo. They can
 
 For clean DNS, `systemd-resolved` is recommended: `sudo apt install systemd-resolved`.
 
+## macOS
+
+[Download the installer](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest/download/dwaalspoor-vpn.pkg) and open it. It is for Macs with an Apple chip and with an Intel processor, from macOS 13. After that, open *Dwaalspoor* in Applications, and choose your network and your name.
+
+- **"Apple could not verify"?** The installer has no paid signature. Close the message, go to System Settings, *Privacy & Security*, and choose *Open Anyway* at the bottom. [Check the download](releases.md#checking-a-download) first if you want to be sure.
+- **Updating**: open the installer of the new version. Your address, name and settings stay.
+- **Removing**: `sudo /Library/dwaalspoor-vpn/install.sh remove`. Your keys and settings stay in `/var/db/dwaalspoor-vpn`.
+- **Commands**: open a new terminal, and `dwaalspoor-vpn status` works.
+- The administrator who sits at the Mac during the first installation gets into the group `dwaalspoor`, and can use the CLI and GUI without a password. They can do everything with the node, so add only people you would give the whole node to: `sudo dseditgroup -o edit -a NAME -t user dwaalspoor`.
+- Programs that read `/etc/resolv.conf` themselves, like `dig`, do not find `.dwaalspoor`. Browsers and other programs do.
+- Full mode protects less than on Linux and Windows: see [the kill switch per system](exit.md#the-kill-switch-per-system).
+
 ## Other Linux, FreeBSD and OpenBSD
 
 Unpack the `.tar.gz` for your system, and in that directory:
@@ -240,7 +252,7 @@ dwaalspoor-vpn version --check
 
 ## Where are the keys?
 
-In the data directory: `/var/lib/dwaalspoor-vpn` (system service), `~/.config/dwaalspoor-vpn` (ordinary user), `C:\ProgramData\dwaalspoor-vpn` or `/var/db/dwaalspoor-vpn` (BSD).
+In the data directory: `/var/lib/dwaalspoor-vpn` (system service), `~/.config/dwaalspoor-vpn` (ordinary user), `C:\ProgramData\dwaalspoor-vpn` or `/var/db/dwaalspoor-vpn` (macOS and BSD).
 
 `node.db` is the encrypted database with your identity, `storage.key` its key. **Whoever has both is you**, and without those two you lose your address and your name. So make a backup with `dwaalspoor-vpn backup`, see [Backup and restore](backup.md).
 

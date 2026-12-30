@@ -73,7 +73,7 @@ The node's own packets must go around the tunnel, everything else through it. Ea
 
 - **Linux**: a mark on the socket, a separate routing table, and rules that refuse what that table does not take. Only private networks still use the ordinary routes, without DNS.
 - **Windows**: routes through wintun, and WFP filters that let through only the node, the tunnel, the local network and DHCP.
-- **BSD**: two layers of routes. The upper ones go through the tunnel, the lower ones refuse. If the tunnel disappears, the lower ones remain. This is [weaker](exit.md#the-kill-switch-per-system) than on the other systems.
+- **macOS and BSD**: two layers of routes. The upper ones go through the tunnel, the lower ones refuse. If the tunnel disappears, the lower ones remain. This is [weaker](exit.md#the-kill-switch-per-system) than on the other systems.
 
 ### The leak test
 
@@ -229,9 +229,9 @@ Adding a language takes one JSON file in `internal/i18n/lang` and one line in `i
 ## Improvements, in order of value
 
 1. **An independent review**, because so far only the maker has checked it. Start with `tunnel/build.go`, `session/session.go` and `cryptox`. More important than any feature.
-2. **A public testnet on real machines**, including Windows and BSD. It is not active yet.
+2. **A public testnet on real machines**, including Windows, macOS and BSD. It is not active yet.
 3. **Encrypted lease sets**, so DHT nodes cannot see which destinations exist. That needs keys that can be blinded, and there is no post-quantum standard for that yet.
 4. **Delay and mixing** for traffic that is not in a hurry.
 5. **Disguised traffic** that looks like ordinary HTTP/3.
 6. **Batches in the TUN layer** for more speed.
-7. **A gateway on Windows and BSD**, now only on Linux.
+7. **A gateway on Windows, macOS and BSD**, now only on Linux.

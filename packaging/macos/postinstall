@@ -1,0 +1,7 @@
+#!/bin/sh
+# The package has the program for both kinds of Mac. The rest is the same script as in
+# the .tar.gz.
+set -eu
+cd "$(dirname "$0")"
+mv "dwaalspoor-vpn-$(uname -m)" dwaalspoor-vpn
+./install.sh

@@ -54,6 +54,8 @@ func TestGatewayFrom(t *testing.T) {
 		"192.168.1.1":   "Routing tables\n\nInternet:\nDestination        Gateway            Flags     Netif Expire\n0.0.0.0/1          127.0.0.1          UGRS        lo0\n0.0.0.0/2          198.18.77.53       UGS        tun7\ndefault            192.168.1.1        UGS         em0\n127.0.0.1          link#2             UH          lo0\n",
 		"192.168.1.254": "Routing tables\n\nInternet:\nDestination        Gateway            Flags   Refs      Use   Mtu  Prio Iface\ndefault            192.168.1.254      UGS        4       10     -     8 em0  \n224/4              127.0.0.1          URS        0        0 32768     8 lo0  \n",
 		"fe80::1%em0":   "Internet6:\nDestination                       Gateway                       Flags     Netif Expire\ndefault                           fe80::1%em0                   UGS         em0\n",
+		"192.168.64.1":  "Routing tables\n\nInternet:\nDestination        Gateway            Flags               Netif Expire\ndefault            link#14            UCSIg           bridge100      !\ndefault            192.168.64.1       UGScg                 en0       \n",
+		"fe80::1%en0":   "Routing tables\n\nInternet6:\nDestination                             Gateway                                 Flags               Netif Expire\ndefault                                 fe80::%utun0                            UGcIg               utun0       \ndefault                                 fe80::1%en0                             UGcg                  en0       \n",
 		"":              "Routing tables\n\nInternet:\nDestination        Gateway\n10.0.0.0/8         link#1  U em0\n",
 	} {
 		if g := gatewayFrom(table); g != want {

@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        goos: [linux, windows, freebsd, openbsd]
+        goos: [linux, windows, freebsd, openbsd, darwin]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

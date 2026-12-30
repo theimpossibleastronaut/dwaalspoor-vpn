@@ -58,7 +58,11 @@ func safeToRun(exe string) error {
 			group = false // Debian gives /usr/local to this group, for administrators
 		}
 		if ok && s.Uid != 0 || i.Mode().Perm()&0o002 != 0 || group {
-			return errors.New(T("msg.unsafe", p, "/usr/local/bin"))
+			good := "/usr/local/bin"
+			if runtime.GOOS == "darwin" { // Homebrew gives that one to a user
+				good = "/Library/dwaalspoor-vpn"
+			}
+			return errors.New(T("msg.unsafe", p, good))
 		}
 		if p == filepath.Dir(p) {
 			return nil
@@ -107,6 +111,9 @@ func servicePath() (path, tpl, start string, mode os.FileMode, err error) {
 		return "/usr/local/etc/rc.d/dwaalspoor_vpn", "freebsd.rc", "sysrc dwaalspoor_vpn_enable=YES && service dwaalspoor_vpn start", 0o755, nil
 	case "openbsd":
 		return "/etc/rc.d/dwaalspoor_vpn", "openbsd.rc", "rcctl enable dwaalspoor_vpn && rcctl start dwaalspoor_vpn", 0o755, nil
+	case "darwin":
+		p := "/Library/LaunchDaemons/dwaalspoor-vpn.plist"
+		return p, "launchd.plist", "sudo launchctl bootstrap system " + p, 0o644, nil
 	}
 	return "", "", "", 0, errors.New("not supported on this system yet")
 }
@@ -141,6 +148,8 @@ func uninstall() error {
 		exec.Command("service", "dwaalspoor_vpn", "stop").Run()
 	case "openbsd":
 		exec.Command("rcctl", "stop", "dwaalspoor_vpn").Run()
+	case "darwin":
+		exec.Command("launchctl", "bootout", "system/dwaalspoor-vpn").Run()
 	}
 	return os.Remove(p)
 }

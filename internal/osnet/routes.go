@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// How BSD sends everything into the tunnel, without touching the default route.
+// How BSD and macOS send everything into the tunnel, without touching the default route.
 // The most specific route wins, so there are three layers:
 //
 //	/32, /128   the other nodes, over the normal gateway   (OnRemote)
@@ -15,7 +15,7 @@ import (
 // When we crash, the interface goes down and takes the routes of the second
 // layer with it. What is left is the third: no connection, instead of a leak.
 // Your own network has more specific routes and keeps working. That is also the
-// weak spot of BSD: a hostile network can hand out such routes as well, and the
+// weak spot of both: a hostile network can hand out such routes as well, and the
 // first layer is open to every program. Linux and Windows do not have this.
 //
 // The addresses of the overlay have two layers, also when only .dwaalspoor goes
@@ -56,10 +56,12 @@ func guardRoute(op string, p netip.Prefix) []string {
 }
 
 // gatewayFrom reads the default gateway from "netstat -rn". It looks for the
-// default route itself: "route get default" would answer with our own routes.
+// default route itself: "route get default" would answer with our own routes. On
+// macOS every interface can have one of its own, with an I: only programs that choose
+// that interface use it.
 func gatewayFrom(table string) string {
 	for l := range strings.Lines(table) {
-		if f := strings.Fields(l); len(f) > 1 && f[0] == "default" {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == "default" && !(len(f) > 2 && strings.Contains(f[2], "I")) {
 			return f[1]
 		}
 	}

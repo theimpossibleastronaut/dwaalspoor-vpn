@@ -7,7 +7,7 @@ An anonymous VPN that builds itself. Nodes find each other, build tunnels throug
 One binary is client, relay, server, seed, GUI and toolbox at once. Written in Go, without cgo.
 
 > [!WARNING]
-> **Work in progress.** This is version 0.5. Anything can still change, including the protocol.
+> **Work in progress.** This is version 0.5.0. Anything can still change, including the protocol.
 >
 > **The public testnet is not active.** The default reseed server, `dwaalspoor.theimpossibleastronaut.com`, does not introduce you to a network right now. To try the program, run [a network on your own computer](#quick-start) or [start one yourself](docs/bootstrap.md).
 >
@@ -58,6 +58,8 @@ From a test network on one computer.
 
 **Windows**: [download the installer](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest/download/dwaalspoor-vpn-setup.exe) and open it. Does Windows not know the program? Choose *More info*, *Run anyway*.
 
+**macOS** (Apple chip and Intel): [download the installer](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest/download/dwaalspoor-vpn.pkg) and open it. Does macOS stop it? Go to System Settings, *Privacy & Security*, and choose *Open Anyway*.
+
 **Debian, Ubuntu, Mint**: [download the `.deb`](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest) for your computer, and then:
 
 ```sh
@@ -70,7 +72,7 @@ sudo apt install ./dwaalspoor-vpn_*.deb
 sudo ./install.sh
 ```
 
-Then open *Dwaalspoor* from the menu, and fill in the reseed server of your network in Settings. To update, do the same with the new version: the program tells you when there is one.
+Then open *Dwaalspoor* from the menu, or from Applications, and fill in the reseed server of your network in Settings. To update, do the same with the new version: the program tells you when there is one.
 
 **A server that helps the network**, with Docker:
 
@@ -112,7 +114,7 @@ The wizard suggests the default reseed server, which is not active. Enter the on
 You need Go 1.21 or newer; Go fetches the exact version in `go.mod` by itself. Nothing else, not even for other platforms.
 
 ```sh
-go run ./tools/build                   # everything: Linux, Windows, FreeBSD, OpenBSD
+go run ./tools/build                   # everything: Linux, Windows, macOS, FreeBSD, OpenBSD
 go run ./tools/build linux/amd64       # only this platform
 go run ./tools/build -wintun           # including the driver for Windows
 go test ./...                          # tests, with networks of 5 to 12 nodes
@@ -124,7 +126,7 @@ Builds are reproducible, so you can check a release without trusting anyone. See
 
 | | |
 |---|---|
-| [Installation](docs/installation.md) | Windows, Debian, Arch and CachyOS, WSL, FreeBSD, OpenBSD, all settings |
+| [Installation](docs/installation.md) | Windows, macOS, Debian, Arch and CachyOS, WSL, FreeBSD, OpenBSD, all settings |
 | [Containers](docs/containers.md) | A node on a server with Docker or Podman |
 | [Exposing services](docs/services.md) | Caddy and IRC, only on dwaalspoor or mixed with the regular internet |
 | [Exit](docs/exit.md) | All your traffic through the network, the leak test, the kill switch, and running an exit |
@@ -139,24 +141,24 @@ Builds are reproducible, so you can check a release without trusting anyone. See
 
 ## What has been tested
 
-| | Linux | Windows | FreeBSD, OpenBSD |
-|---|---|---|---|
-| Build and static checks | yes | yes | yes |
-| Unit and network tests | yes, also with the race detector | yes, in Wine | no |
-| Joining as a node, opening a site, port check | yes | yes, in Wine | no |
-| Without a driver (`loopback`) | yes | yes, in Wine. **Not tested: connecting `.dwaalspoor` to the DNS of Windows** | does not work there |
-| Attacks on the network | yes | no | no |
-| Network interface, DNS, exit, kill switch, NAT, leak test | yes, in network namespaces | **no**. Of the kill switch, only the rules are tested | **no, never started** |
-| Gateway, own exit, home from anywhere | yes, in network namespaces | no gateway there, the rest: **no** | no gateway there, the rest: **no** |
-| IPv6: between nodes and on the network interface | yes, in a virtual machine | no | no |
-| Installer: first time, update, remove | yes, the `.deb` and `install.sh` with systemd | yes, on real Windows, also through Chocolatey. **Not tested: clicking through it by hand** | no |
-| Bootstrap nodes | yes, with systemd in a virtual machine | no | no |
-| Container | yes, two nodes in Docker | no | no |
-| Together with older versions in one network | yes | no | no |
-| Backup, restore, audit log, restart and fallback | yes, also as a system service and when updating from 0.2.1 | yes, in Wine | no |
-| UPnP and NAT-PMP | against a simulated router | against a simulated router | no |
+| | Linux | Windows | macOS | FreeBSD, OpenBSD |
+|---|---|---|---|---|
+| Build and static checks | yes | yes | yes | yes |
+| Unit and network tests | yes, also with the race detector | yes, in Wine | yes | no |
+| Joining as a node, opening a site, port check | yes | yes, in Wine | no | no |
+| Without a driver (`loopback`) | yes | yes, in Wine. **Not tested: connecting `.dwaalspoor` to the DNS of Windows** | does not work there | does not work there |
+| Attacks on the network | yes | no | no | no |
+| Network interface, DNS, exit, kill switch, NAT, leak test | yes, in network namespaces | **no**. Of the kill switch, only the rules are tested | interface, DNS and kill switch: yes, on real Macs, with IPv4. **With an exit: no** | **no, never started** |
+| Gateway, own exit, home from anywhere | yes, in network namespaces | no gateway there, the rest: **no** | no gateway there, the rest: **no** | no gateway there, the rest: **no** |
+| IPv6: between nodes and on the network interface | yes, in a virtual machine | no | no | no |
+| Installer: first time, update, remove | yes, the `.deb` and `install.sh` with systemd | yes, on real Windows, also through Chocolatey. **Not tested: clicking through it by hand** | yes, on real Macs with both kinds of processor. **Not tested: clicking through it by hand** | no |
+| Bootstrap nodes | yes, with systemd in a virtual machine | no | no | no |
+| Container | yes, two nodes in Docker | no | no | no |
+| Together with older versions in one network | yes | no | no | no |
+| Backup, restore, audit log, restart and fallback | yes, also as a system service and when updating from 0.2.1 | yes, in Wine | no | no |
+| UPnP and NAT-PMP | against a simulated router | against a simulated router | against a simulated router | no |
 
-Wine imitates Windows on Linux. That finds many bugs, but it is not real Windows. For these tests, one part of Go's network code that Wine does not support was left out. So expect teething problems on Windows and BSD.
+Wine imitates Windows on Linux. That finds many bugs, but it is not real Windows. For these tests, one part of Go's network code that Wine does not support was left out. So expect teething problems on Windows, macOS and BSD.
 
 ## Contributing
 

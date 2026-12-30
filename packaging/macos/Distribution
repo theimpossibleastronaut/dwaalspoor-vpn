@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Dwaalspoor VPN</title>
+  <!-- Without hostArchitectures, a Mac with an Apple chip asks for Rosetta. -->
+  <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+  <allowed-os-versions><os-version min="13.0"/></allowed-os-versions>
+  <choices-outline><line choice="all"/></choices-outline>
+  <choice id="all" title="Dwaalspoor VPN"><pkg-ref id="io.github.theimpossibleastronaut.dwaalspoor-vpn"/></choice>
+  <pkg-ref id="io.github.theimpossibleastronaut.dwaalspoor-vpn" version="@VERSION@" onConclusion="none">#dwaalspoor-vpn.pkg</pkg-ref>
+</installer-gui-script>

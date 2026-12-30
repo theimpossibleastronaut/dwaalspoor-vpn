@@ -30,6 +30,7 @@ Always start with `dwaalspoor-vpn status` and `dwaalspoor-vpn logs --level warn`
 | TV behind the gateway shows your own address | IPv6 goes around the gateway, or the node is in `split` | Switch IPv6 off on the TV, and choose `mode full` |
 | Home network not reachable from your laptop | Your laptop is not in `lan.allow`, or you are somewhere with the same address range | `dwaalspoor-vpn lan list` on both. With equal ranges: `--as` |
 | "Windows protected your PC" | The installer has no paid signature, so Windows does not know it | [Check the download](releases.md#checking-a-download), then *More info*, *Run anyway* |
+| "Apple could not verify" the installer | It has no paid signature, so macOS does not know it | [Check the download](releases.md#checking-a-download), then System Settings, *Privacy & Security*, *Open Anyway* |
 | The menu of Linux opens nothing | You are not in the group `dwaalspoor`, and there is no `pkexec` to ask for a password | `sudo usermod -aG dwaalspoor $USER`, then log in again |
 | `/dev/net/tun does not exist` | Container or bare kernel | `sudo modprobe tun`, or `vpn.adapter` on `loopback` or `none` |
 | Traffic light stays orange | You are behind NAT. Everything works, but connecting takes longer | `dwaalspoor-vpn port --check`, see [Port forwarding](installation.md#port-forwarding) |

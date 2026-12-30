@@ -230,6 +230,12 @@ func (s *Server) cookie() string {
 	return "dwaalspoor-" + port
 }
 
+// webkit is Safari and its family. Before version 27 it throws a Secure cookie away
+// here, because we have no https. Others know that 127.0.0.1 never leaves the computer.
+func webkit(agent string) bool {
+	return strings.Contains(agent, "Safari/") && !strings.Contains(agent, "Chrom")
+}
+
 // proof shows that we know a token, to somebody who knows it too. See Proof.
 func proof(key [32]byte, nonce string) string {
 	m := hmac.New(sha256.New, key[:])
@@ -554,7 +560,7 @@ func (s *Server) routes() http.Handler {
 			v := newSecret()
 			half = newSecret()
 			s.sessions[sum(v)] = session{time.Now(), sum(half)}
-			http.SetCookie(w, &http.Cookie{Name: s.cookie(), Value: v, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600})
+			http.SetCookie(w, &http.Cookie{Name: s.cookie(), Value: v, Path: "/", Secure: !webkit(r.UserAgent()), HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600})
 		}
 		s.mu.Unlock()
 		if half != "" {

@@ -71,7 +71,13 @@ func findDir() string {
 	return d
 }
 
+// macApp is the program in /Applications on macOS: the same one, and it only shows the GUI.
+const macApp = ".app/Contents/MacOS/"
+
 func Main() int {
+	if runtime.GOOS == "darwin" && len(os.Args) == 1 && strings.Contains(os.Args[0], macApp) {
+		os.Args = append(os.Args, "gui")
+	}
 	dir = early("dir")
 	if dir == "" {
 		dir = findDir()
@@ -1052,7 +1058,9 @@ func loginURL() (string, error) {
 }
 
 // desktop tells whether there is a screen, on systems that also work without one.
-func desktop() bool { return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" }
+func desktop() bool {
+	return runtime.GOOS == "darwin" || os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
+}
 
 // askRoot gets the address of the GUI from a system service. The desktop asks for the
 // password of an administrator. The browser stays the one of the user.
@@ -1061,7 +1069,12 @@ func askRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := exec.Command("pkexec", exe, "gui", "--print", "--dir", dir).Output()
+	c := exec.Command("pkexec", exe, "gui", "--print", "--dir", dir)
+	if runtime.GOOS == "darwin" {
+		// Not the one in /Applications: every administrator can replace that without a password.
+		c = appleScript(`do shell script (quoted form of item 1 of a) & " gui --print --dir " & (quoted form of item 2 of a) with administrator privileges`, "/Library/dwaalspoor-vpn/dwaalspoor-vpn", dir)
+	}
+	out, err := c.Output()
 	if err != nil {
 		return "", errors.New(T("msg.nogroup"))
 	}
@@ -1072,8 +1085,18 @@ func askRoot() (string, error) {
 	return l[len(l)-1], nil
 }
 
+// appleScript runs one line of it, with the arguments as the list a. They are never part
+// of the script itself.
+func appleScript(line string, args ...string) *exec.Cmd {
+	return exec.Command("/usr/bin/osascript", append([]string{"-e", "on run a", "-e", line, "-e", "end run"}, args...)...)
+}
+
 // tell shows a message with what the desktop has for that.
 func tell(s string) {
+	if runtime.GOOS == "darwin" {
+		appleScript(`display alert "Dwaalspoor VPN" message (item 1 of a)`, s).Run()
+		return
+	}
 	for _, c := range [][]string{{"zenity", "--error", "--no-markup", "--text", s}, {"kdialog", "--error", s}, {"notify-send", "Dwaalspoor VPN", s}} {
 		if exec.Command(c[0], c[1:]...).Run() == nil {
 			return
@@ -1106,7 +1129,11 @@ func openBrowser(u string) bool {
 		pf := os.Getenv("ProgramFiles(x86)")
 		try = [][]string{{filepath.Join(pf, `Microsoft\Edge\Application\msedge.exe`), "--app=" + u}, {"rundll32", "url.dll,FileProtocolHandler", u}}
 	case "darwin":
-		try = [][]string{{"open", u}}
+		// Not as an argument: everybody on this Mac can read those, and this address has
+		// the code to log in.
+		c := exec.Command("/usr/bin/osascript", "-")
+		c.Stdin = strings.NewReader("open location " + strconv.Quote(u))
+		return c.Run() == nil
 	default:
 		if desktop() {
 			if os.Geteuid() != 0 { // browsers refuse to run as root, and rightly so

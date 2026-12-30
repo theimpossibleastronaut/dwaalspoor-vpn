@@ -165,6 +165,8 @@ func defaultIface() string {
 	switch runtime.GOOS {
 	case "freebsd", "openbsd":
 		return "tun7"
+	case "darwin":
+		return "utun77" // macOS takes the low numbers for itself
 	case "windows":
 		return "Dwaalspoor"
 	}
@@ -181,7 +183,7 @@ func DefaultDir() string {
 		if d := os.Getenv("ProgramData"); d != "" {
 			return filepath.Join(d, "dwaalspoor-vpn")
 		}
-	case "freebsd", "openbsd":
+	case "freebsd", "openbsd", "darwin":
 		if os.Geteuid() == 0 {
 			return "/var/db/dwaalspoor-vpn"
 		}
