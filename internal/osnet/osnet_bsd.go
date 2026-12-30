@@ -1,4 +1,4 @@
-//go:build freebsd || openbsd
+//go:build freebsd || openbsd || darwin
 
 package osnet
 
@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,6 +17,10 @@ import (
 
 	"dwaalspoor-vpn/internal/vnet"
 )
+
+// macOS is a BSD as well. Only the name of the interface, the way into it and the
+// DNS settings are different.
+const mac = runtime.GOOS == "darwin"
 
 // Control does nothing: BSD has no per-socket mark. OnRemote takes its place.
 func Control(network, address string, c syscall.RawConn) error { return nil }
@@ -58,8 +63,18 @@ func fam(v4 bool) string {
 
 func hostRoute(a netip.Addr, op string) {
 	if gw := bypass.gw[a.Is4()]; bypass.on && gw != "" && !a.IsLoopback() {
-		run("route", "-n", op, fam(a.Is4()), "-host", a.String(), gw)
+		route("-n", op, fam(a.Is4()), "-host", a.String(), gw)
 	}
+}
+
+// route changes the routing table. On macOS the program ends without an error code
+// when that fails, and then only its text tells.
+func route(args ...string) error {
+	out, err := exec.Command(tool("route"), args...).CombinedOutput()
+	if s := strings.TrimSpace(string(out)); err != nil || strings.Contains(s, "routing socket") {
+		return fmt.Errorf("route %s: %v: %s", strings.Join(args, " "), err, s)
+	}
+	return nil
 }
 
 func defaultGateway(v4 bool) string {
@@ -73,7 +88,7 @@ func guard(op string, full bool) (err error) {
 		if p.Addr().Is6() && !hasIPv6() {
 			continue
 		}
-		if e := run("route", guardRoute(op, p)...); e != nil && op == "add" && !strings.Contains(e.Error(), "exist") {
+		if e := route(guardRoute(op, p)...); e != nil && op == "add" && !strings.Contains(e.Error(), "exist") {
 			err = e // "File exists": still there from before a crash or a restart
 		}
 	}
@@ -118,13 +133,17 @@ func (d *device) Write(b []byte) (int, error) {
 func (d *device) Close() error { return d.f.Close() }
 
 func Up(s Setup) (*Interface, error) {
-	if !strings.HasPrefix(s.Name, "tun") {
-		return nil, errors.New("on BSD the interface must be called tun0, tun1, ...")
+	kind := "tun"
+	if mac {
+		kind = "utun"
+	}
+	if !strings.HasPrefix(s.Name, kind) {
+		return nil, fmt.Errorf("on this system the interface must be called %s0, %[1]s1, ...", kind)
 	}
 	if os.Geteuid() != 0 {
 		return nil, errors.New("a network interface needs root; set vpn.adapter to none for SOCKS5 only")
 	}
-	run("ifconfig", s.Name, "create") // may exist already
+	run("ifconfig", s.Name, "create") // may exist already, and macOS makes it when we open it
 	f, err := openTUN(s.Name)
 	if err != nil {
 		return nil, err
@@ -132,18 +151,35 @@ func Up(s Setup) (*Interface, error) {
 	i := &Interface{Device: &device{f: f, rb: make([]byte, 65540)}}
 	i.onClose(func() { run("ifconfig", s.Name, "destroy") })
 	fail := func(err error) (*Interface, error) { i.Close(); return nil, err }
+	into := func(p netip.Prefix) error { // the tunnel
+		to := []string{vnet.DNS4.String()}
+		if mac {
+			to = []string{"-interface", s.Name}
+		} else if p.Addr().Is6() {
+			to[0] = s.Addr6.String()
+		}
+		return route(append([]string{"-n", "add", fam(p.Addr().Is4()), "-net", p.String()}, to...)...)
+	}
 	for _, c := range [][]string{
 		{"ifconfig", s.Name, "mtu", fmt.Sprint(MTU)},
 		{"ifconfig", s.Name, "inet", vnet.TUN4.String(), vnet.DNS4.String(), "netmask", "255.255.255.255"},
 		{"ifconfig", s.Name, "up"},
-		{"route", "-n", "add", "-inet", "-net", overlayNets[0].String(), vnet.DNS4.String()},
-		{"route", "-n", "add", "-inet", "-net", overlayNets[1].String(), vnet.DNS4.String()},
 	} {
 		if err := run(c[0], c[1:]...); err != nil {
 			return fail(err)
 		}
 	}
+	for _, p := range overlayNets {
+		if err := into(p); err != nil {
+			return fail(err)
+		}
+	}
 	i.NoIPv6 = run("ifconfig", s.Name, "inet6", s.Addr6.String(), "prefixlen", "16") != nil
+	if mac && !i.NoIPv6 { // here the address alone does not always make the route
+		if err := into(netip.PrefixFrom(s.Addr6, 16).Masked()); err != nil && !strings.Contains(err.Error(), "exist") {
+			return fail(err)
+		}
+	}
 	if s.Full {
 		bypass.Lock()
 		bypass.on, bypass.gw = true, map[bool]string{true: defaultGateway(true), false: defaultGateway(false)}
@@ -174,7 +210,7 @@ func Up(s Setup) (*Interface, error) {
 	if s.Full {
 		t4, t6 := split(2)
 		for _, p := range t4 {
-			if err := run("route", "-n", "add", "-inet", "-net", p.String(), vnet.DNS4.String()); err != nil {
+			if err := into(p); err != nil {
 				return fail(err)
 			}
 		}
@@ -182,32 +218,63 @@ func Up(s Setup) (*Interface, error) {
 			if i.NoIPv6 {
 				break
 			}
-			if err := run("route", "-n", "add", "-inet6", "-net", p.String(), s.Addr6.String()); err != nil && !s.KillSwitch {
+			if err := into(p); err != nil && !s.KillSwitch {
 				return fail(err) // with the kill switch it is refused, without it this would be a leak
 			}
 		}
 	}
 	for _, p := range s.Reach {
-		gw := vnet.DNS4.String()
-		if p.Addr().Is6() {
-			gw = s.Addr6.String()
-		}
-		// When we are in that network ourselves this fails, and the direct way stays.
-		run("route", "-n", "add", fam(p.Addr().Is4()), "-net", p.String(), gw)
+		into(p) // when we are in that network ourselves this fails, and the direct way stays
 	}
 	if s.ManageDNS {
-		up, err := takeResolvConf(vnet.DNS4)
+		up, err := takeDNS(vnet.DNS4, s.Full)
 		if err != nil {
 			return fail(fmt.Errorf("dns: %w", err))
 		}
 		i.Upstream = up
-		i.onClose(restoreResolvConf)
+		i.onClose(restoreDNS)
 	}
 	return i, nil
 }
 
+// macDNS is our place in the network settings of macOS. Programs there do not read
+// /etc/resolv.conf. What is under "State:" is gone when the computer restarts.
+const macDNS = "State:/Network/Service/dwaalspoor-vpn/DNS"
+
+func scutil(lines ...string) (string, error) {
+	c := exec.Command(tool("scutil"))
+	c.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
+	out, err := c.CombinedOutput()
+	return string(out), err
+}
+
+// takeDNS points the system to our DNS server. On macOS only for .dwaalspoor, unless
+// everything goes through the tunnel: then for every name, and "" means that.
+func takeDNS(server netip.Addr, full bool) ([]netip.AddrPort, error) {
+	if !mac {
+		return takeResolvConf(server)
+	}
+	names := "dwaalspoor"
+	if full {
+		names = `""`
+	}
+	out, err := scutil("d.init", "d.add ServerAddresses * "+server.String(), "d.add SupplementalMatchDomains * "+names, "d.add SupplementalMatchDomainsNoSearch # 1", "set "+macDNS, "show "+macDNS)
+	if err == nil && !strings.Contains(out, server.String()) { // it never ends with an error code
+		err = fmt.Errorf("scutil: %s", strings.TrimSpace(out))
+	}
+	return nil, err
+}
+
+func restoreDNS() {
+	if mac {
+		scutil("remove " + macDNS)
+	} else {
+		restoreResolvConf()
+	}
+}
+
 func Cleanup(name string) error {
-	restoreResolvConf()
+	restoreDNS()
 	run("ifconfig", name, "destroy")
 	guard("delete", true)
 	return nil
@@ -238,8 +305,8 @@ func Ready() error {
 
 // LoopbackDNS points the system to the DNS server of loopback mode.
 func LoopbackDNS() (up []netip.AddrPort, undo func(), err error) {
-	up, err = takeResolvConf(vnet.LoopDNS)
-	return up, restoreResolvConf, err
+	up, err = takeDNS(vnet.LoopDNS, false)
+	return up, restoreDNS, err
 }
 
 // Marks tells whether Control takes a socket out of the tunnel. On BSD a route

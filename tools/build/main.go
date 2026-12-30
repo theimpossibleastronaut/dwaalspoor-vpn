@@ -36,7 +36,7 @@ import (
 	"time"
 )
 
-var targets = []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64", "freebsd/amd64", "freebsd/arm64", "openbsd/amd64", "openbsd/arm64"}
+var targets = []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64", "freebsd/amd64", "freebsd/arm64", "openbsd/amd64", "openbsd/arm64", "darwin/amd64", "darwin/arm64"}
 
 // The official release of https://www.wintun.net with its published checksum.
 const (
@@ -171,6 +171,10 @@ func run(wt bool, verify string, want []string) error {
 	if err != nil {
 		return err
 	}
+	app, err := macApp(version)
+	if err != nil {
+		return err
+	}
 	var sums []string
 	add := func(name string, data []byte) error {
 		s := sha256.Sum256(data)
@@ -178,7 +182,7 @@ func run(wt bool, verify string, want []string) error {
 		fmt.Printf("%-52s %5.1f MB\n", name, float64(len(data))/1e6)
 		return os.WriteFile(filepath.Join("dist", name), data, 0o644)
 	}
-	var setups []file // for the NuGet package
+	var setups, macs []file // for the NuGet package, and for the installer of macOS
 	for _, t := range want {
 		goos, arch, ok := strings.Cut(t, "/")
 		if !ok {
@@ -202,7 +206,7 @@ func run(wt bool, verify string, want []string) error {
 				return err
 			}
 		}
-		base := fmt.Sprintf("dwaalspoor-vpn-%s-%s-%s", version, goos, arch)
+		base := fmt.Sprintf("dwaalspoor-vpn-%s-%s-%s", version, strings.Replace(goos, "darwin", "macos", 1), arch)
 		files := append([]file{}, docs...)
 		var name string
 		var data, inst []byte
@@ -239,8 +243,13 @@ func run(wt bool, verify string, want []string) error {
 		} else {
 			files = append(files, file{"dwaalspoor-vpn", bin, 0o755}, file{"completion/dwaalspoor-vpn.bash", comp["bash"], 0o644}, file{"completion/_dwaalspoor-vpn", comp["zsh"], 0o644}, file{"completion/dwaalspoor-vpn.fish", comp["fish"], 0o644})
 			files = append(files, file{"install.sh", script, 0o755})
-			for _, d := range desk {
-				files = append(files, file{strings.TrimPrefix(d.name, "packaging/"), d.data, d.mode})
+			if goos == "darwin" {
+				files = append(files, app...)
+				macs = append(macs, file{"dwaalspoor-vpn-" + strings.Replace(arch, "amd64", "x86_64", 1), bin, 0o755})
+			} else {
+				for _, d := range desk {
+					files = append(files, file{strings.TrimPrefix(d.name, "packaging/"), d.data, d.mode})
+				}
 			}
 			if goos == "linux" {
 				files = append(files, boot...)
@@ -273,6 +282,15 @@ func run(wt bool, verify string, want []string) error {
 			return err
 		}
 		if err := add("dwaalspoor-vpn."+version+".nupkg", n); err != nil {
+			return err
+		}
+	}
+	if len(macs) == 2 { // one installer for both, also without the version in its name
+		p, err := pkg(version, macs, app, script)
+		if err != nil {
+			return err
+		}
+		if err := add("dwaalspoor-vpn.pkg", p); err != nil {
 			return err
 		}
 	}

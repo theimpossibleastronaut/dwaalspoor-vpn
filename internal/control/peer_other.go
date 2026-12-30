@@ -4,6 +4,6 @@ package control
 
 // sameUser cannot be checked here. On Windows only an administrator can read the
 // command line of somebody else.
-// ponytail: on BSD "ps" shows it to everyone; there use "gui --print", or
+// ponytail: on BSD and macOS "ps" shows it to everyone; there use "gui --print", or
 // security.bsd.see_other_uids=0.
 func sameUser(from, to string, uid int) bool { return true }

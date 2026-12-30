@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pkg-info format-version="2" identifier="io.github.theimpossibleastronaut.dwaalspoor-vpn" version="@VERSION@" install-location="/" auth="root" overwrite-permissions="true" relocatable="false" postinstall-action="none">
+  <scripts><postinstall file="./postinstall"/></scripts>
+</pkg-info>

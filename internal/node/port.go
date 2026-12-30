@@ -134,6 +134,8 @@ func firewall(port int) string {
 		return fmt.Sprintf(`New-NetFirewallRule -DisplayName "dwaalspoor-vpn" -Direction Inbound -Protocol UDP -LocalPort %d -Action Allow`, port)
 	case "linux":
 		return fmt.Sprintf("sudo ufw allow %d/udp", port)
+	case "darwin":
+		return "sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp /Library/dwaalspoor-vpn/dwaalspoor-vpn"
 	default:
 		return fmt.Sprintf("pass in proto udp to port %d", port)
 	}

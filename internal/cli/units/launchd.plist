@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dwaalspoor-vpn</string>
+  <key>ProgramArguments</key>
+  <array><string>@BIN@</string><string>run</string><string>--dir</string><string>@DIR@</string></array>
+  <key>RunAtLoad</key><true/>
+  <!-- Again after a crash, not after a normal end. -->
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ExitTimeOut</key><integer>30</integer>
+  <key>Umask</key><integer>63</integer>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>65536</integer></dict>
+  <key>HardResourceLimits</key><dict><key>NumberOfFiles</key><integer>65536</integer></dict>
+  <key>StandardErrorPath</key><string>@DIR@/service.log</string>
+</dict>
+</plist>

@@ -83,4 +83,4 @@ Your NAS at `192.168.1.20` is called `10.44.1.20` there.
 - **Names of devices at home do not work,** such as `nas.local` or `printer.lan`. Use the IP address. In `full` mode that is also true for an ordinary internet name that points to an address at home. Otherwise any website could let your browser talk to your devices.
 - **Whoever may enter can reach the whole range.** If someone needs only one program, expose a [service](services.md) instead. That is safer.
 - **If you lose the laptop,** take it off the list: `sudo dwaalspoor-vpn config set lan.allow ''` and restart the node at home. The laptop has its own key, so the rest of your network does not have to change.
-- **On Windows and BSD** this feature is built but not tested on a real system. Only the side that calls home (`reach`) makes a route there.
+- **On Windows, macOS and BSD** this feature is built but not tested on a real system. Only the side that calls home (`reach`) makes a route there.
