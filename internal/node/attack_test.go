@@ -31,12 +31,20 @@ func TestAttacks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(x.ctx, 100*time.Second)
 	defer cancel()
 
-	// 1. Interception: the address of one router, the hash of another.
+	// 1. Interception: the address of one router, the hash of another. The link that
+	// they already have must survive it, with the tunnels on it.
+	if _, err := evil.Link.Connect(ctx, link.Target{Hash: a.rk.Hash, Addrs: []netip.AddrPort{addrOf(a)}}); err != nil {
+		t.Fatal(err)
+	}
 	fake := ident.NewRouter()
 	if _, err := evil.Link.Connect(ctx, link.Target{Hash: fake.Hash, Addrs: []netip.AddrPort{addrOf(a)}}); err == nil {
 		t.Fatal("connected to the wrong router")
 	} else {
 		fmt.Println("---- interception:", err)
+	}
+	time.Sleep(200 * time.Millisecond) // until the other side notices that we hung up
+	if a.Link.Peer(evil.rk.Hash) == nil {
+		t.Fatal("a call to the wrong router broke a good link")
 	}
 
 	// 2. A forged router record, and a real one without proof of work.
