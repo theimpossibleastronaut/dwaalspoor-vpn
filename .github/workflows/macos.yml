@@ -1,0 +1,111 @@
+# The tests on real Macs. Only started by hand, and nothing waits for them: GitHub often
+# has no Mac free, and a job that waits too long fails. The packages for macOS do not
+# need a Mac. ci and release build them on Linux.
+name: macos
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-26-intel] # Apple chip and Intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Tests
+        if: runner.arch == 'ARM64' # the Intel one is slow, and it is the same code
+        run: go test -timeout 20m ./...
+      - name: The installer on a real Mac
+        run: |
+          go run ./tools/build darwin/amd64 darwin/arm64
+          app=/Applications/Dwaalspoor.app/Contents dir=/Library/dwaalspoor-vpn data=/var/db/dwaalspoor-vpn
+          cli() { sudo $dir/dwaalspoor-vpn "$@"; }
+          up() { for _ in $(seq 60); do cli peers > /dev/null 2>&1 && return; sleep 1; done; cli peers; sudo launchctl print system/dwaalspoor-vpn; sudo tail -50 $data/service.log; return 1; }
+          address() { cli status --json | sed -n 's/^ *"address": "\(.*\)",$/\1/p'; }
+          sudo installer -pkg dist/dwaalspoor-vpn.pkg -target / || { grep -i dwaalspoor -A5 /var/log/install.log | tail -80; exit 1; }
+          up
+          first=$(address); test -n "$first"
+          test "$(cli config get node.language)" = auto
+          who=$(stat -f %Su /dev/console)
+          [ "$who" = root ] || dseditgroup -o checkmember -m "$who" dwaalspoor
+          plutil -lint $app/Info.plist
+          file $app/MacOS/Dwaalspoor | grep "$(uname -m)"
+          test ! -L ${app%/Contents} && test "$(stat -f %Su:%Sg $app)" = root:wheel
+          if [ "$(uname -m)" = arm64 ]; then # Safari does not answer on the Intel runner, and it is the same GUI
+            echo "--- log in with Safari"
+            safaridriver --port 4444 & driver=$!
+            wd() { curl -sS --max-time 60 --retry 10 --retry-connrefused -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:4444/session$1"; }
+            s=$(wd "" '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}' | jq -r .value.sessionId)
+            wd "/$s/url" "$(jq -n --arg url "$(sudo $app/MacOS/Dwaalspoor gui --print | grep -o 'http://127.*')" '{url: $url}')"
+            for _ in $(seq 20); do page=$(wd "/$s/execute/sync" '{"script":"return document.body.innerText","args":[]}'); [[ $page = *$first* ]] && break; sleep 1; done
+            kill $driver
+            [[ $page = *$first* ]] || { echo "$page"; exit 1; }
+          fi
+          echo "--- update, while it runs"
+          sudo installer -pkg dist/dwaalspoor-vpn.pkg -target /
+          up
+          test "$(address)" = "$first"
+          echo "--- remove, and the keys stay"
+          sudo $dir/install.sh remove
+          if sudo launchctl print system/dwaalspoor-vpn > /dev/null 2>&1 || test -e $dir || test -e $app || ifconfig utun77; then exit 1; fi
+          sudo test -f $data/storage.key
+          echo "--- the same from the archive"
+          mkdir unpacked && tar -xzf dist/*-macos-"$(go env GOARCH)".tar.gz -C unpacked --strip-components=1
+          sudo unpacked/install.sh
+          up
+          test "$(address)" = "$first"
+      - name: Tunnel, DNS and kill switch on a real Mac
+        run: |
+          cli() { sudo /Library/dwaalspoor-vpn/dwaalspoor-vpn "$@"; }
+          show() { ifconfig utun77; netstat -rn; scutil --dns | head -60; sudo tail -30 /var/db/dwaalspoor-vpn/service.log; }
+          web() { curl -sS -o /dev/null --max-time 8 "$@" https://github.com; }
+          full() { # yes or no: wait until everything goes into the tunnel, or no longer
+            for _ in $(seq 60); do
+              if route -n get 1.1.1.1 | grep -q 'interface: utun77'; then now=yes; else now=no; fi
+              [ $now = "$1" ] && cli peers > /dev/null 2>&1 && return
+              sleep 1
+            done
+            show; return 1
+          }
+          # Whatever happens: this computer needs its connection to tell the result.
+          bin=/Library/dwaalspoor-vpn/dwaalspoor-vpn
+          back() { if [ -e $bin.away ]; then sudo mv $bin.away $bin; fi; }
+          trap 'back; sudo launchctl bootout system/dwaalspoor-vpn 2> /dev/null || true; if [ -e $bin ]; then cli cleanup; fi' EXIT
+          name=$(cli status --json | sed -n 's/^ *"address": "\(.*\)",$/\1/p')
+          ifconfig utun77 | tee /dev/stderr | grep -q 'inet6 fd5a:'
+          route -n get 198.18.1.1 | grep 'interface: utun77'
+          route -n get -inet6 fd5a::1 | grep 'interface: utun77'
+          dscacheutil -q host -a name "$name" | tee /dev/stderr | grep -q address || { show; exit 1; }
+          web
+          echo "--- everything through the tunnel, and there is no exit: nothing may get out"
+          cli config set vpn.mode full; cli restart || true
+          full yes
+          scutil --dns | sed -n 1,12p
+          if web || web --resolve github.com:443:140.82.121.4 || ping -c 2 -t 4 1.1.1.1; then show; exit 1; fi
+          echo "--- also not after a crash"
+          sudo mv $bin $bin.away # so that macOS cannot start it again
+          sudo pkill -9 -x dwaalspoor-vpn
+          sleep 2
+          if web --resolve github.com:443:140.82.121.4; then show; exit 1; fi
+          netstat -rn -f inet | grep -E '^(0/1|128.0/1)'
+          back
+          sudo launchctl kickstart system/dwaalspoor-vpn
+          echo "--- and back"
+          full yes
+          cli config set vpn.mode split; cli restart || true
+          full no
+          web
+          sudo /Library/dwaalspoor-vpn/install.sh remove
+          web
+          if scutil --dns | grep -i dwaalspoor || netstat -rn | grep -E '198.18|fd5a'; then exit 1; fi
