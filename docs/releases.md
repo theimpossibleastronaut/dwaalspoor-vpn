@@ -18,25 +18,18 @@ What is fixed to make this work:
 
 `-wintun` is part of it: without that option the Windows packages have no driver, so those files are different.
 
-The Windows installer is a small program with a zip file behind it: any program for zip files opens it, so you can see what is inside.
+The Windows installer is a small program with a zip file behind it: any program for zip files opens it, so you can see what is inside. For the macOS one, `pkgutil --expand dwaalspoor-vpn.pkg inside` does that.
 
 ## Making a release
 
-1. Put the new number in `VERSION` and in `packaging/arch/PKGBUILD`.
-2. Commit, and tag the commit with the same number:
+Make a release on GitHub, with a new tag like `v1.2.3` on the last commit of `main`. Or push only the tag. GitHub Actions does the rest (`.github/workflows/release.yml`):
 
-```sh
-git tag -s v0.5.0 -m 'dwaalspoor-vpn 0.5.0'
-git push origin v0.5.0
-```
-
-GitHub Actions does the rest (`.github/workflows/release.yml`):
-
-1. run all tests, on Linux and on Windows;
-2. build all packages on Linux;
-3. build them again on Windows and compare;
-4. only if everything is identical: sign a record of where the files come from, and publish them with `SHA256SUMS`;
-5. publish the same programs on [GitHub Packages](https://github.com/orgs/theimpossibleastronaut/packages?repo_name=dwaalspoor-vpn): a [container image](containers.md) for amd64 and arm64, and a NuGet package with the Windows installers.
+1. put the new number in the source, when it is not there yet: `VERSION`, this page, the README and the package for Arch. That is a new commit on `main`. The tag moves to it, and the workflow starts again there;
+2. run all tests, on Linux, Windows and macOS;
+3. build all packages on Linux;
+4. build them again on Windows and compare;
+5. only if everything is identical: sign a record of where the files come from, and publish them with `SHA256SUMS`;
+6. publish the same programs on [GitHub Packages](https://github.com/orgs/theimpossibleastronaut/packages?repo_name=dwaalspoor-vpn): a [container image](containers.md) for amd64 and arm64, and a NuGet package with the Windows installers.
 
 Did you already make the release on GitHub, together with the tag? Then its text stays, and the workflow adds the files. Files with the same name are replaced.
 
@@ -44,8 +37,11 @@ Want a dry run first? Start the *release* workflow by hand. It then does everyth
 
 **Pitfalls**
 
-- If the tag does not match `VERSION`, the workflow stops.
-- Only the last two steps may write, and they run no code from the project. Keep it that way.
+- **Afterwards, get the new commit**: `git pull --tags --force`. Your own copy of the tag is still on the commit before it.
+- The workflow changes the number only for a higher version, and only when the tag is on the last commit of `main`. Otherwise it stops, and says why.
+- **Signed tags** (`git tag -s`) are never moved, because that would remove the signature. Put the number in the source yourself first.
+- Is `main` protected? Then allow GitHub Actions to push there, or change the number yourself.
+- Only the first step and the last two may write, and they run no code from the project. Keep it that way.
 - **GitHub makes a new container package private.** After the first release, open the package, *Package settings*, *Change visibility*, and choose public. This is needed only once.
 - GitHub asks for an account to download from its NuGet server, also for public packages. So the same package is on the page of the release.
 - The actions are pinned to a commit. Dependabot proposes updates; read them before you merge.
