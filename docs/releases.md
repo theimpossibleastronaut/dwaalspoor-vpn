@@ -5,7 +5,7 @@
 The same source code gives bit for bit the same packages on every computer. That is more than tidy: you do not have to trust whoever made the release. Build it yourself and compare:
 
 ```sh
-git checkout v0.5.0
+git checkout v0.5.1
 go run ./tools/build -wintun -verify /path/to/SHA256SUMS
 ```
 
