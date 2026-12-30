@@ -148,7 +148,7 @@ Builds are reproducible, so you can check a release without trusting anyone. See
 | Joining as a node, opening a site, port check | yes | yes, in Wine | no | no |
 | Without a driver (`loopback`) | yes | yes, in Wine. **Not tested: connecting `.dwaalspoor` to the DNS of Windows** | does not work there | does not work there |
 | Attacks on the network | yes | no | no | no |
-| Network interface, DNS, exit, kill switch, NAT, leak test | yes, in network namespaces | **no**. Of the kill switch, only the rules are tested | interface, DNS and kill switch: yes, on real Macs. **With an exit: no** | **no, never started** |
+| Network interface, DNS, exit, kill switch, NAT, leak test | yes, in network namespaces | **no**. Of the kill switch, only the rules are tested | interface, DNS and kill switch: yes, on real Macs, with IPv4. **With an exit: no** | **no, never started** |
 | Gateway, own exit, home from anywhere | yes, in network namespaces | no gateway there, the rest: **no** | no gateway there, the rest: **no** | no gateway there, the rest: **no** |
 | IPv6: between nodes and on the network interface | yes, in a virtual machine | no | no | no |
 | Installer: first time, update, remove | yes, the `.deb` and `install.sh` with systemd | yes, on real Windows, also through Chocolatey. **Not tested: clicking through it by hand** | yes, on real Macs with both kinds of processor. **Not tested: clicking through it by hand** | no |

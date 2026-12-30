@@ -54,7 +54,7 @@ Websites then see the address of your server. Nobody else can use it, and the ne
 |---|---|---|
 | Linux | Routing rules that stay when the node disappears, with a refusal behind each of them | yes, also with a hard crash |
 | Windows | Filters in the Windows firewall (WFP) that stay until the node runs again or `cleanup` | **only the rules themselves, not yet on real Windows** |
-| macOS | Blocking routes below the routes of the tunnel | yes, on real Macs in CI, also with a hard crash. **Not tested: with a real exit** |
+| macOS | Blocking routes below the routes of the tunnel | yes, on real Macs in CI, also with a hard crash. **Not tested: IPv6, and a real exit** |
 | FreeBSD, OpenBSD | Blocking routes below the routes of the tunnel | **only the rules themselves, not yet on real BSD** |
 
 What stays open on Linux: private networks, so that your printer and router keep working. DNS is the exception. Questions to a server on your own network are refused too, because that server would see every name you visit. Addresses of `.dwaalspoor` never leave this computer outside the tunnel, also in `split` mode and after a crash.
