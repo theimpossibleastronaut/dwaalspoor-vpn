@@ -25,8 +25,8 @@ The Windows installer is a small program with a zip file behind it: any program 
 Make a release on GitHub, with a new tag like `v1.2.3` on the last commit of `main`. Or push only the tag. GitHub Actions does the rest (`.github/workflows/release.yml`):
 
 1. put the new number in the source, when it is not there yet: `VERSION`, this page, the README and the package for Arch. That is a new commit on `main`. The tag moves to it, and the workflow starts again there;
-2. run all tests, on Linux, Windows and macOS;
-3. build all packages on Linux;
+2. run the tests on Linux and Windows;
+3. build all packages on Linux, also those for macOS;
 4. build them again on Windows and compare;
 5. only if everything is identical: sign a record of where the files come from, and publish them with `SHA256SUMS`;
 6. publish the same programs on [GitHub Packages](https://github.com/orgs/theimpossibleastronaut/packages?repo_name=dwaalspoor-vpn): a [container image](containers.md) for amd64 and arm64, and a NuGet package with the Windows installers.
@@ -44,7 +44,7 @@ Want a dry run first? Start the *release* workflow by hand. It then does everyth
 - Only the first step and the last two may write, and they run no code from the project. Keep it that way.
 - **GitHub makes a new container package private.** After the first release, open the package, *Package settings*, *Change visibility*, and choose public. This is needed only once.
 - GitHub asks for an account to download from its NuGet server, also for public packages. So the same package is on the page of the release.
-- **"The job was not acquired by Runner"**: GitHub had no Mac free. Nothing is wrong. Choose *Re-run failed jobs* on the page of the run, and the release goes on.
+- **A release is not tested on macOS.** GitHub often has no Mac free, so nothing waits for one. Did you change something for macOS? Then start the *macos* workflow by hand before the release. "The job was not acquired by Runner" means that there was no Mac: try again later.
 - The actions are pinned to a commit. Dependabot proposes updates; read them before you merge.
 - **Forgejo** reads `.github/workflows` too, but needs its own runners: one with Windows for the comparison. The publishing steps use `gh` and GitHub Packages, and work only on GitHub.
 

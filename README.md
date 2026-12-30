@@ -160,6 +160,8 @@ Builds are reproducible, so you can check a release without trusting anyone. See
 
 Wine imitates Windows on Linux. That finds many bugs, but it is not real Windows. For these tests, one part of Go's network code that Wine does not support was left out. So expect teething problems on Windows, macOS and BSD.
 
+The tests on real Macs are started by hand, so not every release went through them. The last time was on 30 December 2026.
+
 ## Contributing
 
 Two principles decide what gets in:
