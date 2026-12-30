@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -117,13 +117,16 @@ jobs:
           "$dir/Dwaalspoor.exe" -remove -purge -quiet
           if test -e "$data"; then exit 1; fi
 
+  # GitHub has few Macs with an Apple chip, and a job that waits too long fails. So there
+  # is one job for each kind, and a branch with a pull request is not tested twice.
   macos:
+    if: github.event_name != 'push' || github.ref_name == 'main' || github.ref_type == 'tag'
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-26-intel] # Apple chip and Intel
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -131,6 +134,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Tests
+        if: runner.arch == 'ARM64' # the Intel one is slow, and it is the same code
+        run: go test -timeout 20m ./...
       - name: The installer on a real Mac
         run: |
           go run ./tools/build darwin/amd64 darwin/arm64

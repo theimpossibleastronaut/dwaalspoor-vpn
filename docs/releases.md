@@ -44,6 +44,7 @@ Want a dry run first? Start the *release* workflow by hand. It then does everyth
 - Only the first step and the last two may write, and they run no code from the project. Keep it that way.
 - **GitHub makes a new container package private.** After the first release, open the package, *Package settings*, *Change visibility*, and choose public. This is needed only once.
 - GitHub asks for an account to download from its NuGet server, also for public packages. So the same package is on the page of the release.
+- **"The job was not acquired by Runner"**: GitHub had no Mac free. Nothing is wrong. Choose *Re-run failed jobs* on the page of the run, and the release goes on.
 - The actions are pinned to a commit. Dependabot proposes updates; read them before you merge.
 - **Forgejo** reads `.github/workflows` too, but needs its own runners: one with Windows for the comparison. The publishing steps use `gh` and GitHub Packages, and work only on GitHub.
 
