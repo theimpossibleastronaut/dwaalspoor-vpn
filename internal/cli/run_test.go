@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -25,6 +26,18 @@ func free(t *testing.T) string {
 	}
 	defer l.Close()
 	return l.Addr().String()
+}
+
+func TestMemoryLimit(t *testing.T) {
+	for in, want := range map[string]int64{
+		"MemTotal:         126976 kB\nMemFree:  1 kB\n": 62 << 20,
+		"MemTotal:       16234876 kB\n":                 16234876 << 9,
+		"":                                              math.MaxInt64, "MemFree: 5 kB": math.MaxInt64, "MemTotal: 0 kB": math.MaxInt64,
+	} {
+		if got := memoryLimit(in); got != want {
+			t.Errorf("%q: %d, want %d", in, got, want)
+		}
+	}
 }
 
 // A node starts again in the same process, and what is restarted without luck

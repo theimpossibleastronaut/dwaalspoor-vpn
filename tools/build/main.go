@@ -36,7 +36,7 @@ import (
 	"time"
 )
 
-var targets = []string{"linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64", "freebsd/amd64", "freebsd/arm64", "openbsd/amd64", "openbsd/arm64", "darwin/amd64", "darwin/arm64"}
+var targets = []string{"linux/amd64", "linux/arm64", "linux/arm", "windows/amd64", "windows/arm64", "freebsd/amd64", "freebsd/arm64", "openbsd/amd64", "openbsd/arm64", "darwin/amd64", "darwin/arm64"}
 
 // The official release of https://www.wintun.net with its published checksum.
 const (
@@ -112,7 +112,7 @@ func goEnv(extra ...string) ([]string, error) {
 			env = append(env, keep[i]+"="+v)
 		}
 	}
-	return append(append(env, "GOENV=off", "GOTOOLCHAIN=local", "GOWORK=off", "GOAMD64=v1", "GOARM64=v8.0", "GOFIPS140=off", "CGO_ENABLED=0", "DWAALSPOOR_LANG=en"), extra...), nil
+	return append(append(env, "GOENV=off", "GOTOOLCHAIN=local", "GOWORK=off", "GOAMD64=v1", "GOARM64=v8.0", "GOARM=6", "GOFIPS140=off", "CGO_ENABLED=0", "DWAALSPOOR_LANG=en"), extra...), nil
 }
 
 func run(wt bool, verify string, want []string) error {
@@ -205,6 +205,9 @@ func run(wt bool, verify string, want []string) error {
 			if err := os.WriteFile("dist/dwaalspoor-vpn"+ext, bin, 0o755); err != nil {
 				return err
 			}
+		}
+		if arch == "arm" { // the name that Debian has for it. Raspberry Pi OS uses it for ARMv6 too, so GOARM is 6
+			arch = "armhf"
 		}
 		base := fmt.Sprintf("dwaalspoor-vpn-%s-%s-%s", version, strings.Replace(goos, "darwin", "macos", 1), arch)
 		files := append([]file{}, docs...)

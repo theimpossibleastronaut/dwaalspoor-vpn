@@ -60,7 +60,7 @@ From a test network on one computer.
 
 **macOS** (Apple chip and Intel): [download the installer](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest/download/dwaalspoor-vpn.pkg) and open it. Does macOS stop it? Go to System Settings, *Privacy & Security*, and choose *Open Anyway*.
 
-**Debian, Ubuntu, Mint**: [download the `.deb`](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest) for your computer, and then:
+**Debian, Ubuntu, Mint, Raspberry Pi OS**: [download the `.deb`](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest) for your computer (`armhf` is for [small ones](docs/installation.md#small-computers)), and then:
 
 ```sh
 sudo apt install ./dwaalspoor-vpn_*.deb
@@ -144,7 +144,7 @@ Builds are reproducible, so you can check a release without trusting anyone. See
 | | Linux | Windows | macOS | FreeBSD, OpenBSD |
 |---|---|---|---|---|
 | Build and static checks | yes | yes | yes | yes |
-| Unit and network tests | yes, also with the race detector | yes, in Wine | yes | no |
+| Unit and network tests | yes, also with the race detector and as a 32-bit program. **32-bit ARM: only started in an emulator, not on a real one** | yes, in Wine | yes | no |
 | Joining as a node, opening a site, port check | yes | yes, in Wine | no | no |
 | Without a driver (`loopback`) | yes | yes, in Wine. **Not tested: connecting `.dwaalspoor` to the DNS of Windows** | does not work there | does not work there |
 | Attacks on the network | yes | no | no | no |
