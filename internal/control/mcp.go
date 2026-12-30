@@ -92,7 +92,7 @@ func schema(required []string, props object) object {
 }
 
 func str(d string) object { return object{"type": "string", "description": d} }
-func num(d string, lo, hi int) object {
+func num(d string, lo, hi int64) object {
 	return object{"type": "integer", "description": d, "minimum": lo, "maximum": hi}
 }
 

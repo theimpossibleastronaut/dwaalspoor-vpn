@@ -97,6 +97,21 @@ Linux needs systemd for this. Without it, start `dwaalspoor-vpn run` with your o
 
 OpenBSD: if `resolvd` is running, it can restore `/etc/resolv.conf`; disable it or set `vpn.manage_dns` to `false`.
 
+## Small computers
+
+A node also runs on a Raspberry Pi or another small board with Linux. `uname -m` shows which package you need:
+
+| `uname -m` | Package |
+|---|---|
+| `aarch64` | `arm64` |
+| `armv7l`, `armv6l` | `armhf` |
+
+- **Memory**: count on 128 MB or more in the computer. A node tries to stay under half of it, and rarely needs more than 120 MB. You choose another limit with the variable `GOMEMLIMIT`, for example `GOMEMLIMIT=48MiB`.
+- **Storage**: 30 MB for the program.
+- **The kernel needs TUN** for the network interface, and so for the [gateway](home-network.md#the-gateway). Some boards come without it. Such a node can still forward traffic of others: `dwaalspoor-vpn run --no-tun`.
+
+**Not tested on real 32-bit boards**, only in an emulator. Do you have one? Tell us how it went.
+
 ## Arch Linux and CachyOS
 
 ```sh

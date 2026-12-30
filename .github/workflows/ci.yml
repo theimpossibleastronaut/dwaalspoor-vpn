@@ -117,6 +117,31 @@ jobs:
           "$dir/Dwaalspoor.exe" -remove -purge -quiet
           if test -e "$data"; then exit 1; fi
 
+  # Small computers, such as routers and an old Raspberry Pi. Every x86 computer runs
+  # 32-bit programs itself, and only the program for ARM needs an emulator.
+  small:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Tests as a 32-bit program
+        run: GOARCH=386 go test -timeout 20m ./...
+      - name: The program for ARM starts, on the oldest processor that we support
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends qemu-user-static
+          go run ./tools/build linux/arm
+          mkdir unpacked && tar -xzf dist/*-linux-armhf.tar.gz -C unpacked --strip-components=1
+          arm=(qemu-arm-static -cpu arm1176 unpacked/dwaalspoor-vpn --dir node)
+          "${arm[@]}" init --no-tun
+          "${arm[@]}" run & trap 'kill $!' EXIT
+          for _ in $(seq 60); do "${arm[@]}" peers && exit; sleep 1; done
+          exit 1
+
   packages:
     runs-on: ubuntu-latest
     timeout-minutes: 30

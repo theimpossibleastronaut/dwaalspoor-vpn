@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -388,6 +390,18 @@ func (l *life) prepare(st *store.Store) (err error) {
 	})
 }
 
+// memoryLimit is half of the memory, from /proc/meminfo. Without a limit a node grows
+// to about 120 MB, too much for a router with 128 MB. A limit makes Go clean up sooner.
+//
+// ponytail: this does not see the limit of a container. There, set GOMEMLIMIT.
+func memoryLimit(meminfo string) int64 {
+	var kb int64
+	if _, err := fmt.Sscanf(meminfo, "MemTotal: %d kB", &kb); err != nil || kb <= 0 {
+		return math.MaxInt64 // no limit
+	}
+	return kb * 1024 / 2
+}
+
 func (l *life) once(ctx context.Context) (again bool, err error) {
 	if err := secureDir(dir); err != nil {
 		return false, err
@@ -432,6 +446,9 @@ func (l *life) once(ctx context.Context) (again bool, err error) {
 	alive, kill := context.WithCancel(context.Background())
 	defer kill()
 	started := context.AfterFunc(ctx, kill)
+	if b, err := os.ReadFile("/proc/meminfo"); err == nil && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(memoryLimit(string(b)))
+	}
 	n, err := node.Start(alive, cfg, st, log, l.seed)
 	started()
 	if err != nil {
