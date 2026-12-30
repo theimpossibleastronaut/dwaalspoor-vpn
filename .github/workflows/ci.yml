@@ -146,7 +146,15 @@ jobs:
           [ "$who" = root ] || dseditgroup -o checkmember -m "$who" dwaalspoor
           plutil -lint $app/Info.plist
           file $app/MacOS/Dwaalspoor | grep "$(uname -m)"
-          sudo $app/MacOS/Dwaalspoor gui --print | grep http://127.
+          test ! -L ${app%/Contents} && test "$(stat -f %Su:%Sg $app)" = root:wheel
+          echo "--- log in with Safari"
+          safaridriver --port 4444 & driver=$!
+          wd() { curl -sS --retry 10 --retry-connrefused -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:4444/session$1"; }
+          s=$(wd "" '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}' | jq -r .value.sessionId)
+          wd "/$s/url" "$(jq -n --arg url "$(sudo $app/MacOS/Dwaalspoor gui --print | grep -o 'http://127.*')" '{url: $url}')"
+          for _ in $(seq 20); do page=$(wd "/$s/execute/sync" '{"script":"return document.body.innerText","args":[]}'); [[ $page = *$first* ]] && break; sleep 1; done
+          kill $driver
+          [[ $page = *$first* ]] || { echo "$page"; exit 1; }
           echo "--- update, while it runs"
           sudo installer -pkg dist/dwaalspoor-vpn.pkg -target /
           up

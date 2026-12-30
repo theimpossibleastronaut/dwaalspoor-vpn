@@ -1129,7 +1129,11 @@ func openBrowser(u string) bool {
 		pf := os.Getenv("ProgramFiles(x86)")
 		try = [][]string{{filepath.Join(pf, `Microsoft\Edge\Application\msedge.exe`), "--app=" + u}, {"rundll32", "url.dll,FileProtocolHandler", u}}
 	case "darwin":
-		try = [][]string{{"open", u}}
+		// Not as an argument: everybody on this Mac can read those, and this address has
+		// the code to log in.
+		c := exec.Command("/usr/bin/osascript", "-")
+		c.Stdin = strings.NewReader("open location " + strconv.Quote(u))
+		return c.Run() == nil
 	default:
 		if desktop() {
 			if os.Geteuid() != 0 { // browsers refuse to run as root, and rightly so

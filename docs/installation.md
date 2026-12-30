@@ -80,7 +80,7 @@ For clean DNS, `systemd-resolved` is recommended: `sudo apt install systemd-reso
 - **Updating**: open the installer of the new version. Your address, name and settings stay.
 - **Removing**: `sudo /Library/dwaalspoor-vpn/install.sh remove`. Your keys and settings stay in `/var/db/dwaalspoor-vpn`.
 - **Commands**: open a new terminal, and `dwaalspoor-vpn status` works.
-- Whoever sits at the Mac during the installation gets into the group `dwaalspoor`, and can use the CLI and GUI without a password. For somebody else: `sudo dseditgroup -o edit -a NAME -t user dwaalspoor`.
+- The administrator who sits at the Mac during the first installation gets into the group `dwaalspoor`, and can use the CLI and GUI without a password. They can do everything with the node, so add only people you would give the whole node to: `sudo dseditgroup -o edit -a NAME -t user dwaalspoor`.
 - Programs that read `/etc/resolv.conf` themselves, like `dig`, do not find `.dwaalspoor`. Browsers and other programs do.
 - Full mode protects less than on Linux and Windows: see [the kill switch per system](exit.md#the-kill-switch-per-system).
 
