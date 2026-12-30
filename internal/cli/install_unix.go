@@ -22,7 +22,7 @@ import (
 // secureDir makes the data directory, for the owner only. Root does not work in a
 // directory of somebody else: that user could put links in it, and root would
 // write to wherever they point.
-func secureDir(d string) error {
+func secureDir(d string, _ ...string) error {
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return err
 	}
@@ -111,7 +111,7 @@ func servicePath() (path, tpl, start string, mode os.FileMode, err error) {
 	return "", "", "", 0, errors.New("not supported on this system yet")
 }
 
-func install(exe, dir string) (string, error) {
+func install(exe, dir string, _ bool) (string, error) {
 	p, t, start, mode, err := servicePath()
 	if err != nil {
 		return "", err

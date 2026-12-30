@@ -7,7 +7,7 @@ An anonymous VPN that builds itself. Nodes find each other, build tunnels throug
 One binary is client, relay, server, seed, GUI and toolbox at once. Written in Go, without cgo.
 
 > [!WARNING]
-> **Work in progress.** This is version 0.4. Anything can still change, including the protocol.
+> **Work in progress.** This is version 0.5. Anything can still change, including the protocol.
 >
 > **The public testnet is not active.** The default reseed server, `dwaalspoor.theimpossibleastronaut.com`, does not introduce you to a network right now. To try the program, run [a network on your own computer](#quick-start) or [start one yourself](docs/bootstrap.md).
 >
@@ -52,6 +52,35 @@ From a test network on one computer.
 
 ![Tools page with a trace through two relays to marty.dwaalspoor](docs/images/trace.png)
 
+## Install
+
+> No network of your own to join yet? The public testnet is not active, so the program then has nothing to connect to. See [Quick start](#quick-start).
+
+**Windows**: [download the installer](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest/download/dwaalspoor-vpn-setup.exe) and open it. Does Windows not know the program? Choose *More info*, *Run anyway*.
+
+**Debian, Ubuntu, Mint**: [download the `.deb`](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest) for your computer, and then:
+
+```sh
+sudo apt install ./dwaalspoor-vpn_*.deb
+```
+
+**Other Linux, FreeBSD, OpenBSD**: [download the `.tar.gz`](https://github.com/theimpossibleastronaut/dwaalspoor-vpn/releases/latest), unpack it, and in that directory:
+
+```sh
+sudo ./install.sh
+```
+
+Then open *Dwaalspoor* from the menu, and fill in the reseed server of your network in Settings. To update, do the same with the new version: the program tells you when there is one.
+
+**A server that helps the network**, with Docker:
+
+```sh
+docker run -d --name dwaalspoor --restart unless-stopped -p 4567:4567/udp \
+  -v dwaalspoor:/home/nonroot ghcr.io/theimpossibleastronaut/dwaalspoor-vpn
+```
+
+More: [Installation](docs/installation.md), [Containers](docs/containers.md).
+
 ## Quick start
 
 As long as there is no public testnet, start with a complete network on your own computer (Linux, no root needed):
@@ -95,7 +124,8 @@ Builds are reproducible, so you can check a release without trusting anyone. See
 
 | | |
 |---|---|
-| [Installation](docs/installation.md) | Debian, Arch and CachyOS, Windows, WSL, FreeBSD, OpenBSD, all settings |
+| [Installation](docs/installation.md) | Windows, Debian, Arch and CachyOS, WSL, FreeBSD, OpenBSD, all settings |
+| [Containers](docs/containers.md) | A node on a server with Docker or Podman |
 | [Exposing services](docs/services.md) | Caddy and IRC, only on dwaalspoor or mixed with the regular internet |
 | [Exit](docs/exit.md) | All your traffic through the network, the leak test, the kill switch, and running an exit |
 | [Home network](docs/home-network.md) | Bring your TV and phone along, and reach your own network from outside |
@@ -119,7 +149,9 @@ Builds are reproducible, so you can check a release without trusting anyone. See
 | Network interface, DNS, exit, kill switch, NAT, leak test | yes, in network namespaces | **no**. Of the kill switch, only the rules are tested | **no, never started** |
 | Gateway, own exit, home from anywhere | yes, in network namespaces | no gateway there, the rest: **no** | no gateway there, the rest: **no** |
 | IPv6: between nodes and on the network interface | yes, in a virtual machine | no | no |
-| Service of the package, bootstrap nodes | yes, with systemd in a virtual machine | no | no |
+| Installer: first time, update, remove | yes, the `.deb` and `install.sh` with systemd | yes, on real Windows, also through Chocolatey. **Not tested: clicking through it by hand** | no |
+| Bootstrap nodes | yes, with systemd in a virtual machine | no | no |
+| Container | yes, two nodes in Docker | no | no |
 | Together with older versions in one network | yes | no | no |
 | Backup, restore, audit log, restart and fallback | yes, also as a system service and when updating from 0.2.1 | yes, in Wine | no |
 | UPnP and NAT-PMP | against a simulated router | against a simulated router | no |

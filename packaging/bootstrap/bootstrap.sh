@@ -11,7 +11,6 @@
 #
 # Settings, as variables in front of the command:
 #   PORT=4567  INTERFACE=eth0  NET=2a01:db8:1:2::/64  NETWORK_ID=...  MBIT=100
-#   DOWNLOAD=https://...   link on the website
 #   SET='key=value key=value'   other settings for the new nodes, see config.toml
 set -euo pipefail
 BIN=/usr/bin/dwaalspoor-vpn ETC=/etc/dwaalspoor-seeds VAR=/var/lib/dwaalspoor-seeds
@@ -101,7 +100,7 @@ list() {
 }
 
 publish() {
-  local www=$1 n lines=() id link page
+  local www=$1 n lines=() id page
   [ -n "$(nodes)" ] || die "add nodes first"
   for n in $(nodes); do lines+=("$(line "$n")"); done
   n=$(nodes | head -1)
@@ -112,11 +111,8 @@ publish() {
   mv "$www/.well-known/dwaalspoor.json.tmp" "$www/.well-known/dwaalspoor.json"
   id=$(as "$n" config get network.id | tr -d '"')
   [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || id='(see the file)'
-  link='Download dwaalspoor-vpn'
-  if [[ ${DOWNLOAD:-} =~ ^https://[A-Za-z0-9./_~%?=+-]+$ ]]; then link="<a href=\"$DOWNLOAD\">$link</a>"; fi
   page=$(<"$HERE/site/index.html")
   page=${page//@NETWORK@/"$id"}
-  page=${page//@DOWNLOAD@/"$link"}
   page=${page//@SEEDS@/"$(printf '%s\n' "${lines[@]}")"}
   printf '%s\n' "$page" >"$www/index.html"
   chmod 0644 "$www/index.html"
@@ -136,7 +132,7 @@ remove() {
   if [ -n "$(nodes)" ]; then introduce; echo "Run publish again: the list has changed."; fi
 }
 
-[ $# -ge 1 ] || { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ $# -ge 1 ] || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 [ "$(id -u)" = 0 ] || die "run this as root"
 c=$1; shift
 case $c in

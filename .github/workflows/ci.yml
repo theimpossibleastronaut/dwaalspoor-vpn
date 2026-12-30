@@ -38,7 +38,7 @@ jobs:
         run: test -z "$(gofmt -l cmd internal tools)" || { gofmt -d cmd internal tools; exit 1; }
       - name: Shell scripts
         if: runner.os == 'Linux'
-        run: shellcheck packaging/bootstrap/bootstrap.sh scripts/lab.sh
+        run: shellcheck packaging/install.sh packaging/bootstrap/bootstrap.sh scripts/lab.sh
       - name: Modules
         run: go mod verify
       - name: Vet for every system
@@ -69,6 +69,51 @@ jobs:
         if: runner.os == 'Linux'
         run: CGO_ENABLED=1 GOGC=60 go test -race -timeout 30m ./...
 
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: The installer on a real Windows
+        run: |
+          go run ./tools/build -wintun windows/amd64
+          setup=dist/dwaalspoor-vpn-setup.exe; dir="/c/Program Files/dwaalspoor-vpn"; data=/c/ProgramData/dwaalspoor-vpn
+          menu="/c/ProgramData/Microsoft/Windows/Start Menu/Programs/Dwaalspoor.lnk"; desktop=/c/Users/Public/Desktop/Dwaalspoor.lnk
+          cli() { "$dir/dwaalspoor-vpn.exe" "$@"; }
+          up() { for _ in $(seq 60); do cli peers > /dev/null 2>&1 && return; sleep 1; done; cli peers; sc query dwaalspoor-vpn; ls -l "$dir" "$data"; return 1; }
+          rule() { netsh advfirewall firewall show rule 'name=Dwaalspoor VPN' > /dev/null; }
+          "$setup" -install -auto -menu -desktop -relay -quiet || { powershell -NoProfile -Command "Get-ChildItem '$(cygpath -w "$dir")' | Get-Acl | Format-List Path, Owner, AccessToString"; exit 1; }
+          up
+          cli status --json | tee first.json || true
+          test -f "$menu" && test -f "$desktop" && rule
+          test "$(cli config get node.language)" = auto && test "$(cli config get participate.enabled)" = true
+          sc qc dwaalspoor-vpn | grep AUTO_START
+          powershell -NoProfile -Command "if ((Get-Item '$setup').VersionInfo.ProductVersion -ne '$(cat VERSION)') { exit 1 }"
+          echo "--- update, while it runs"
+          "$setup" -install -update -quiet
+          up
+          test "$(grep '"address"' first.json)" = "$(cli status --json | grep '"address"')" && test -f "$desktop"
+          echo "--- remove, and the keys stay"
+          "$dir/Dwaalspoor.exe" -remove -quiet
+          if sc query dwaalspoor-vpn || rule || test -f "$menu" || test -f "$desktop" || test -f "$dir/dwaalspoor-vpn.exe"; then exit 1; fi
+          test -f "$data/storage.key"
+          echo "--- other choices, and then everything gone"
+          "$setup" -install -quiet
+          up
+          sc qc dwaalspoor-vpn | grep DEMAND_START
+          test "$(cli config get participate.enabled)" = false
+          if rule || test -f "$menu"; then exit 1; fi
+          "$dir/Dwaalspoor.exe" -remove -purge -quiet
+          if test -e "$data"; then exit 1; fi
+
   packages:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -80,6 +125,27 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go run ./tools/build
+      - name: The Debian package and the install script on a real system
+        run: |
+          up() { for _ in $(seq 30); do sudo dwaalspoor-vpn peers > /dev/null 2>&1 && return; sleep 1; done; sudo journalctl --no-pager -u dwaalspoor-vpn; return 1; }
+          sudo apt-get install -y --no-install-recommends desktop-file-utils ./dist/dwaalspoor-vpn_*_amd64.deb
+          up
+          systemctl is-enabled dwaalspoor-vpn
+          desktop-file-validate /usr/share/applications/dwaalspoor-vpn.desktop
+          sudo apt-get purge -y dwaalspoor-vpn
+          if systemctl is-active dwaalspoor-vpn; then exit 1; fi
+          mkdir unpacked && tar -xzf dist/*-linux-amd64.tar.gz -C unpacked --strip-components=1
+          # Where everybody can change the program, it must refuse. A runner starts like that.
+          sudo chmod o+w /usr/local/bin
+          if sudo unpacked/install.sh; then exit 1; fi
+          sudo chmod go-w /usr/local /usr/local/bin
+          sudo unpacked/install.sh
+          up
+          sudo unpacked/install.sh # an update, while it runs
+          up
+          systemctl is-enabled dwaalspoor-vpn
+          sudo unpacked/install.sh remove
+          if systemctl is-active dwaalspoor-vpn || command -v dwaalspoor-vpn; then exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages-${{ github.sha }}
@@ -87,6 +153,52 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.deb
+            dist/*-setup*.exe
+            dist/*.nupkg
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
+
+  chocolatey:
+    needs: packages
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages-${{ github.sha }}
+          path: packages
+      - name: The NuGet package with Chocolatey
+        run: |
+          choco install dwaalspoor-vpn --yes --no-progress --source "$(cygpath -w "$PWD/packages")"
+          sc query dwaalspoor-vpn | grep RUNNING
+          choco uninstall dwaalspoor-vpn --yes
+          if sc query dwaalspoor-vpn; then exit 1; fi
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Two containers find each other
+        run: |
+          docker compose config --quiet
+          docker build --tag dwaalspoor .
+          docker network create lab
+          for n in seed node; do
+            for kv in network.id=lab network.identity_pow_bits=4 network.min_nodes=1 dev.allow_private_networks=true listen.upnp=false; do
+              docker run --rm --volume "$n:/home/nonroot" dwaalspoor config set "${kv%%=*}" "${kv#*=}" > /dev/null
+            done
+          done
+          run() { n=$1; shift; docker run --detach --name "$n" --network lab --volume "$n:/home/nonroot" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --health-interval 2s dwaalspoor "$@"; }
+          run seed seed --port 4567
+          for _ in $(seq 30); do hash=$(docker logs seed 2>&1 | grep -o '#[a-z2-7]*$') && break; sleep 1; done
+          run node run --no-tun --port 4567 --seed "seed:4567$hash"
+          for _ in $(seq 60); do { docker exec node dwaalspoor-vpn status --json || true; } | grep -q '"peers": 1' && ok=1 && break; sleep 1; done
+          for _ in $(seq 30); do test "$(docker inspect --format '{{.State.Health.Status}}' node)" = healthy && well=1 && break; sleep 1; done
+          test "${ok:-}${well:-}" = 11 || { docker logs seed; docker logs node; docker inspect --format '{{json .State}}' node; exit 1; }

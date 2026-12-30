@@ -163,15 +163,35 @@ func run(wt bool, verify string, want []string) error {
 			boot[i].mode = 0o755
 		}
 	}
+	desk, err := tree("packaging/desktop/dwaalspoor-vpn.desktop", "packaging/desktop/dwaalspoor-vpn.svg")
+	if err != nil {
+		return err
+	}
+	script, err := os.ReadFile("packaging/install.sh")
+	if err != nil {
+		return err
+	}
 	var sums []string
+	add := func(name string, data []byte) error {
+		s := sha256.Sum256(data)
+		sums = append(sums, hex.EncodeToString(s[:])+"  "+name)
+		fmt.Printf("%-52s %5.1f MB\n", name, float64(len(data))/1e6)
+		return os.WriteFile(filepath.Join("dist", name), data, 0o644)
+	}
+	var setups []file // for the NuGet package
 	for _, t := range want {
 		goos, arch, ok := strings.Cut(t, "/")
 		if !ok {
 			return fmt.Errorf("%q: use os/arch", t)
 		}
-		bin, err := compile(goos, arch, version)
+		bin, err := compile(goos, arch, "./cmd/dwaalspoor-vpn", "-X dwaalspoor-vpn/internal/node.Version="+version)
 		if err != nil {
 			return err
+		}
+		if goos == "windows" {
+			if bin, err = branded(bin, version, "Dwaalspoor VPN", "dwaalspoor-vpn.exe", nil); err != nil {
+				return err
+			}
 		}
 		if t == runtime.GOOS+"/"+runtime.GOARCH { // handy for development
 			ext := ""
@@ -185,9 +205,10 @@ func run(wt bool, verify string, want []string) error {
 		base := fmt.Sprintf("dwaalspoor-vpn-%s-%s-%s", version, goos, arch)
 		files := append([]file{}, docs...)
 		var name string
-		var data []byte
+		var data, inst []byte
 		if goos == "windows" {
-			files = append(files, file{"dwaalspoor-vpn.exe", bin, 0o755}, file{"completion/dwaalspoor-vpn.ps1", comp["powershell"], 0o644})
+			prog := []file{{"dwaalspoor-vpn.exe", bin, 0o755}} // what the installer brings
+			files = append(files, file{"completion/dwaalspoor-vpn.ps1", comp["powershell"], 0o644})
 			ps, err := os.ReadFile("scripts/get-wintun.ps1")
 			if err != nil {
 				return err
@@ -202,35 +223,57 @@ func run(wt bool, verify string, want []string) error {
 				if err != nil {
 					return err
 				}
-				files = append(files, file{"wintun.dll", dll, 0o644}, file{"wintun-LICENSE.txt", lic, 0o644})
+				prog = append(prog, file{"wintun.dll", dll, 0o644}, file{"wintun-LICENSE.txt", lic, 0o644})
 			} else {
 				fmt.Println("  note: without wintun.dll, use -wintun or run get-wintun.ps1 on Windows")
 			}
-			name, data = base+".zip", zipped(base, files)
+			name, data = base+".zip", zipped(base, append(files, prog...))
+			for _, d := range docs {
+				if d.name == "LICENSE" || d.name == "THIRD_PARTY.md" {
+					prog = append(prog, d)
+				}
+			}
+			if inst, err = setup(arch, version, prog); err != nil {
+				return err
+			}
 		} else {
 			files = append(files, file{"dwaalspoor-vpn", bin, 0o755}, file{"completion/dwaalspoor-vpn.bash", comp["bash"], 0o644}, file{"completion/_dwaalspoor-vpn", comp["zsh"], 0o644}, file{"completion/dwaalspoor-vpn.fish", comp["fish"], 0o644})
+			files = append(files, file{"install.sh", script, 0o755})
+			for _, d := range desk {
+				files = append(files, file{strings.TrimPrefix(d.name, "packaging/"), d.data, d.mode})
+			}
 			if goos == "linux" {
 				files = append(files, boot...)
 			}
 			name, data = base+".tar.gz", tarred(base+"/", files)
 		}
-		add := func(name string, data []byte) error {
-			s := sha256.Sum256(data)
-			sums = append(sums, hex.EncodeToString(s[:])+"  "+name)
-			fmt.Printf("%-52s %5.1f MB\n", name, float64(len(data))/1e6)
-			return os.WriteFile(filepath.Join("dist", name), data, 0o644)
-		}
 		if err := add(name, data); err != nil {
 			return err
 		}
+		if goos == "windows" {
+			setups = append(setups, file{"setup-" + arch + ".exe", inst, 0o644})
+			// Without the version, so that a link to the newest one can stay the same.
+			if err := add("dwaalspoor-vpn-"+strings.TrimSuffix("setup-"+arch, "-amd64")+".exe", inst); err != nil {
+				return err
+			}
+		}
 		if goos == "linux" {
-			d, err := deb(version, arch, bin, comp, docs, boot)
+			d, err := deb(version, arch, bin, comp, docs, boot, desk)
 			if err != nil {
 				return err
 			}
 			if err := add(fmt.Sprintf("dwaalspoor-vpn_%s_%s.deb", version, arch), d); err != nil {
 				return err
 			}
+		}
+	}
+	if len(setups) == 2 { // the same package for amd64 and arm64
+		n, err := nupkg(version, setups)
+		if err != nil {
+			return err
+		}
+		if err := add("dwaalspoor-vpn."+version+".nupkg", n); err != nil {
+			return err
 		}
 	}
 	sort.Slice(sums, func(i, j int) bool { return sums[i][64:] < sums[j][64:] })
@@ -257,10 +300,10 @@ func run(wt bool, verify string, want []string) error {
 	return nil
 }
 
-func compile(goos, arch, version string) ([]byte, error) {
+func compile(goos, arch, pkg, ldflags string) ([]byte, error) {
 	out := filepath.Join("dist", "tmp-"+goos+"-"+arch) // not in /tmp: there another user could swap it
 	defer os.Remove(out)
-	c := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-s -w -buildid= -X dwaalspoor-vpn/internal/node.Version="+version, "-o", out, "./cmd/dwaalspoor-vpn")
+	c := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-s -w -buildid= "+ldflags, "-o", out, pkg)
 	env, err := goEnv("GOOS="+goos, "GOARCH="+arch)
 	if err != nil {
 		return nil, err
@@ -320,7 +363,7 @@ func zipped(prefix string, files []file) []byte {
 	var b bytes.Buffer
 	z := zip.NewWriter(&b)
 	for _, f := range files {
-		h := &zip.FileHeader{Name: prefix + "/" + f.name, Method: zip.Deflate, Modified: stamp}
+		h := &zip.FileHeader{Name: path.Join(prefix, f.name), Method: zip.Deflate, Modified: stamp}
 		w, _ := z.CreateHeader(h)
 		w.Write(f.data)
 	}
@@ -329,7 +372,7 @@ func zipped(prefix string, files []file) []byte {
 }
 
 // deb writes a Debian package: an "ar" archive with two tarballs.
-func deb(version, arch string, bin []byte, comp map[string][]byte, docs, boot []file) ([]byte, error) {
+func deb(version, arch string, bin []byte, comp map[string][]byte, docs, boot, desk []file) ([]byte, error) {
 	u, err := os.ReadFile("internal/cli/units/systemd.service")
 	if err != nil {
 		return nil, err
@@ -337,7 +380,8 @@ func deb(version, arch string, bin []byte, comp map[string][]byte, docs, boot []
 	unit := strings.NewReplacer("@BIN@", "/usr/bin/dwaalspoor-vpn", "@DIR@", "/var/lib/dwaalspoor-vpn").Replace(string(u))
 	files := []file{{"./usr/bin/dwaalspoor-vpn", bin, 0o755}, {"./usr/lib/systemd/system/dwaalspoor-vpn.service", []byte(unit), 0o644},
 		{"./usr/share/bash-completion/completions/dwaalspoor-vpn", comp["bash"], 0o644}, {"./usr/share/zsh/vendor-completions/_dwaalspoor-vpn", comp["zsh"], 0o644},
-		{"./usr/share/fish/vendor_completions.d/dwaalspoor-vpn.fish", comp["fish"], 0o644}}
+		{"./usr/share/fish/vendor_completions.d/dwaalspoor-vpn.fish", comp["fish"], 0o644},
+		{"./usr/share/applications/dwaalspoor-vpn.desktop", desk[0].data, 0o644}, {"./usr/share/icons/hicolor/scalable/apps/dwaalspoor-vpn.svg", desk[1].data, 0o644}}
 	for _, d := range docs {
 		files = append(files, file{"./usr/share/doc/dwaalspoor-vpn/" + d.name, d.data, 0o644})
 	}
@@ -348,8 +392,19 @@ func deb(version, arch string, bin []byte, comp map[string][]byte, docs, boot []
 	for _, f := range files {
 		size += len(f.data)
 	}
-	control := fmt.Sprintf("Package: dwaalspoor-vpn\nVersion: %s\nArchitecture: %s\nMaintainer: dwaalspoor-vpn <root@localhost>\nInstalled-Size: %d\nSection: net\nPriority: optional\nRecommends: systemd-resolved\nDescription: Anonymous, self-discovering VPN\n Peer-to-peer overlay network with onion tunnels, post-quantum encryption\n and .dwaalspoor names.\n", version, arch, size/1024)
-	post := "#!/bin/sh\nset -e\nif [ \"$1\" = configure ]; then\n  getent group dwaalspoor >/dev/null || groupadd --system dwaalspoor\n  [ -d /run/systemd/system ] && systemctl daemon-reload || true\n  [ -n \"$2\" ] && [ -d /run/systemd/system ] && systemctl try-restart dwaalspoor-vpn || true\nfi\n"
+	control := fmt.Sprintf("Package: dwaalspoor-vpn\nVersion: %s\nArchitecture: %s\nMaintainer: dwaalspoor-vpn <root@localhost>\nInstalled-Size: %d\nSection: net\nPriority: optional\nRecommends: systemd-resolved, pkexec | policykit-1\nDescription: Anonymous, self-discovering VPN\n Peer-to-peer overlay network with onion tunnels, post-quantum encryption\n and .dwaalspoor names. It starts when it is installed, and then also forwards\n encrypted traffic of others.\n", version, arch, size/1024)
+	// Like other services on Debian: a new one is started, and an update leaves it as it was.
+	post := `#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  getent group dwaalspoor >/dev/null || groupadd --system dwaalspoor
+  [ -n "$2" ] || systemctl enable dwaalspoor-vpn || true
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    if [ -n "$2" ]; then systemctl try-restart dwaalspoor-vpn || true; else deb-systemd-invoke start dwaalspoor-vpn || true; fi
+  fi
+fi
+`
 	pre := "#!/bin/sh\nset -e\nif [ \"$1\" = remove ] && [ -d /run/systemd/system ]; then systemctl disable --now dwaalspoor-vpn || true; fi\n"
 	ctl := tarred("./", []file{{"control", []byte(control), 0o644}, {"postinst", []byte(post), 0o755}, {"prerm", []byte(pre), 0o755}})
 	var b bytes.Buffer

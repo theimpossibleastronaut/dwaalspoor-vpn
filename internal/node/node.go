@@ -107,6 +107,7 @@ type Node struct {
 	exitOwn   bool
 	exitAsked time.Time
 	leakAsked time.Time
+	newest    string // the newest release, as far as we know
 	badExit   map[ident.Hash]time.Time
 
 	Waiting           atomic.Bool // a restored backup waits for a restart
@@ -215,6 +216,8 @@ func (n *Node) start(cfg *config.Config, st *store.Store, log *logx.Logger, seed
 	if b, ok := st.Get("roamed"); ok && len(b) == 8 {
 		n.roaming.Store(time.Since(time.Unix(int64(binary.BigEndian.Uint64(b)), 0)) < 7*24*time.Hour)
 	}
+	newest, _ := st.Get("update")
+	n.newest = string(newest)
 	n.upnp.Store(cfg.Listen.UPnP)
 	n.DB = netdb.New(n.rk.Hash, n.netID, cfg.Network.PowBits, cfg.Dev.AllowPrivate, st)
 	n.DB.Version = Version

@@ -28,12 +28,27 @@ func TestSecureDir(t *testing.T) {
 	if err := secureDir(d); err != nil {
 		t.Fatal(err)
 	}
+	const guest = "S-1-5-21-1-2-3-1001"
+	if err := secureDir(d, guest); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{d, filepath.Join(d, "x")} {
+		if sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, security); err != nil || !strings.Contains(sd.String(), ";0x1200a9;;;"+guest+")") {
+			t.Error("a guest can only read:", p, sd, err)
+		}
+	}
+	if secureDir(d, "S-1-5-21-1)(A;;FA;;;WD") == nil {
+		t.Error("a user that is no user")
+	}
+	if err := secureDir(d); err != nil {
+		t.Fatal(err)
+	}
 	for _, p := range []string{d, filepath.Join(d, "x")} {
 		sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, security)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s := sd.String(); strings.Contains(s, ";WD)") || strings.Contains(s, ";BU)") {
+		if s := sd.String(); strings.Contains(s, ";WD)") || strings.Contains(s, ";BU)") || strings.Contains(s, guest) {
 			t.Error("others still have rights:", p, s)
 		}
 	}

@@ -87,6 +87,7 @@ type Status struct {
 	Gateway       bool      `json:"gateway"`         // other devices can use this node
 	Devices       int       `json:"gateway_devices"` // and this many do
 	NeedRestart   bool      `json:"restart_needed"`  // a changed setting waits for a restart
+	Update        string    `json:"update"`          // a newer version of this program, if there is one
 }
 
 func (n *Node) Status() Status {
@@ -96,12 +97,16 @@ func (n *Node) Status() Status {
 	n.mu.Lock()
 	ownExit := n.exitOwn && !n.exitHash.IsZero()
 	rerr := n.reseedErr
+	update := n.newest
+	if !n.Cfg.Node.Updates || !Newer(update, Version) {
+		update = ""
+	}
 	rate, exit, reach, intro, m, checked := n.rate, n.exitHash, len(n.confirmed) > 0, len(n.intro), n.mapping, n.checked
 	n.mu.Unlock()
 	n.cfgMu.Lock()
 	restart := len(n.changed) > 0 || n.Waiting.Load()
 	n.cfgMu.Unlock()
-	s := Status{Version: Version, NeedRestart: restart, Uptime: int64(time.Since(n.started).Seconds()), Router: n.rk.Hash.String(), Address: n.svcK.Hash.String() + "." + ident.TLD,
+	s := Status{Version: Version, Update: update, NeedRestart: restart, Uptime: int64(time.Since(n.started).Seconds()), Router: n.rk.Hash.String(), Address: n.svcK.Hash.String() + "." + ident.TLD,
 		IPv6: n.svcK.Addr().String(), ClientIPv6: n.cliK.Addr().String(), ClientAddress: n.cliK.Hash.String() + "." + ident.TLD, Name: n.Name(), Port: n.Link.Port(), Participating: n.Cfg.Participate.Enabled,
 		Bandwidth: n.Cfg.Participate.Bandwidth, Peers: len(n.Link.Peers()), Known: n.DB.Len(), Tunnels: own, Relayed: relayed,
 		InHops: n.Cfg.Tunnels.InHops, OutHops: n.Cfg.Tunnels.OutHops, Rate: rate, TotalUp: n.Link.Out.Load(), TotalDown: n.Link.In.Load(),
@@ -442,7 +447,7 @@ func (n *Node) applyServices(old []config.Service) error {
 
 // live lists settings that work without a restart.
 var live = map[string]bool{"participate.bandwidth_mbit": true, "participate.max_tunnels": true, "storage.keep_days": true, "storage.keep_rows": true, "storage.audit_days": true, "vpn.exit": true,
-	"listen.upnp": true, "network.min_nodes": true, "node.answer_ping": true, "node.language": true, "mcp.scopes": true, "mcp.enabled": true, "exit.block_ports": true, "exit.max_flows_per_client": true}
+	"listen.upnp": true, "network.min_nodes": true, "node.answer_ping": true, "node.language": true, "node.update_check": true, "mcp.scopes": true, "mcp.enabled": true, "exit.block_ports": true, "exit.max_flows_per_client": true}
 
 func (n *Node) dir() string { return strings.TrimSuffix(n.Cfg.Path(), "config.toml") }
 
